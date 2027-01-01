@@ -35,7 +35,7 @@ jobs:
         run: docker build --tag ticket-booking-api:${GITHUB_SHA} .
 
       - name: Scan image for HIGH and CRITICAL vulnerabilities
-        uses: aquasecurity/trivy-action@0.28.0
+        uses: aquasecurity/trivy-action@v0.36.0
         with:
           image-ref: ticket-booking-api:${{ github.sha }}
           format: table

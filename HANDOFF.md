@@ -10,6 +10,7 @@ Updated: 2027-01-01
 - Multi-stage, non-root Docker image; Compose definitions for Nginx, two API services, worker, PostgreSQL, Redis, migrations, seeding, and integration testing. Only Nginx publishes ports; Compose has no image build directives.
 - Postman collection and `.env.example`; no real secrets committed.
 - Graceful SIGTERM handling for API and worker is implemented, but not yet tested.
+- Local PostgreSQL custom-format dump/restore commands were verified in a disposable database; the schema contained `users` and `bookings`, and the temporary database/dump were removed. The S3 upload and end-to-end backup script still need deployment testing.
 
 ## Tested
 
@@ -59,10 +60,11 @@ This initial inventory was read-only; the separate approved provisioning actions
 
 ## GitHub repository inspection
 
-- Inspected `https://github.com/Arshu-1104/Ticket-Booking-API` read-only. GitHub reports it is public and empty: no default branch, files, or branches.
-- The local workspace is not a Git repository and has no configured remote.
+- Inspected `https://github.com/Arshu-1104/Ticket-Booking-API` read-only. GitHub was public and empty at inspection time.
+- Initialized the local `main` branch and configured the requested commit author.
 - No local `.env` file was found. `.gitignore` excludes `.env`; `.env.example` contains placeholders only.
-- Nothing has been pushed. When pushing is approved, initialize a new local `main` branch and push normally; never force-push. Keep `.env`, credentials, and real secrets untracked.
+- Pushed commit `12e4f44dfa8cfec68b5d1a130c093484e45ad673` normally to `main` as `Arshu-1104 <arshitha1029@gmail.com>`; no force-push. Staging excluded `.env`, MCP/VS Code config, `node_modules`, and local Toolkit instructions; credential-pattern scan found no matches.
+- GitHub variables `AWS_ROLE_ARN` and `EC2_INSTANCE_ID` are set. The initial workflow run `53087498756` failed before tests because the Trivy action tag could not be resolved. Changed the workflow to published tag `v0.36.0`; a follow-up run must verify tests, scan, publish, and deployment.
 
 ## AWS target preflight (read-only)
 
@@ -76,7 +78,7 @@ This initial inventory was read-only; the separate approved provisioning actions
 - Verified tag mutability `IMMUTABLE`, push-time basic scanning enabled, and AES-256 encryption.
 - Configured ECR lifecycle retention for the ten newest `sha-` images, preserving rollback targets.
 - Created security group `sg-0f624462b8250ba45` in the default VPC, with inbound TCP 80 and 443 from `0.0.0.0/0` only; no SSH ingress.
-- Allocated Elastic IP `13.200.195.21` (`eipalloc-094056225ddcc5b12`). It is not yet associated and can incur public IPv4 charges until associated or released.
+- Allocated Elastic IP `13.200.195.21` (`eipalloc-094056225ddcc5b12`) and associated it with the EC2 instance.
 - Created S3 bucket `ticket-booking-353747665578-ap-south-1-an` in `ap-south-1`; verified versioning, SSE-S3, bucket keys, SSE-C blocked, all four public-access-block settings enabled, BucketOwnerEnforced ownership, HTTPS-only bucket policy, and ABAC enabled.
 - S3 server access logging is intentionally disabled per user choice; this reduces audit visibility and does not satisfy an access-log requirement.
 - Configured backup-object expiry after 30 days and noncurrent-version expiry after 30 days.
@@ -85,6 +87,7 @@ This initial inventory was read-only; the separate approved provisioning actions
 - Created five SSM SecureString parameters under `/ticket-booking/prod/` for JWT, database, admin, and ACME settings; secret values were not printed or added to files.
 - Created SNS topic `ticket-booking-alerts` and requested an email subscription. The topic is unencrypted per the user's choice; subscription status is `PendingConfirmation`.
 - Created CloudWatch alarm `ticket-booking-endpoint-unhealthy` in `ap-south-1` with a restricted SNS publish policy. Because AWS publishes Route 53 health-check metrics only in `us-east-1` (not permitted for this project's regional resources), an EC2 one-minute public HTTPS probe publishes the equivalent application-health metric in `ap-south-1`. This alarm is not directly wired to Route 53's metric.
+- Created the health metric publisher and a policy restricted to `cloudwatch:PutMetricData` for the `TicketBooking/Health` namespace. The alarm currently enters `ALARM` when no metric datapoints arrive.
 - Created a $50/month AWS Budget with email alerts at 80% actual spend and 100% forecasted spend. Budget alerts can lag and do not cap or stop spending.
 - Launched `t3.small` instance `i-079652ec0bea9c05f` using AL2023, 20 GB encrypted gp3, the scoped instance profile, and the web-only security group. Associated Elastic IP `13.200.195.21`; verified IMDSv2 required and hop limit 2.
 - Verified from EC2 console output that Docker, Docker Compose v5.8.1 (checksum verified), Git, cron, and 2 GiB swap installed successfully; SSM agent is online.
@@ -100,7 +103,7 @@ This initial inventory was read-only; the separate approved provisioning actions
 
 Single EC2 host in `ap-south-1`, using the existing default VPC/public subnet and the web-only security group above. DuckDNS must point `arshitha-tickets.duckdns.org` at `13.200.195.21`. Nginx terminates Let's Encrypt TLS and proxies to the Compose stack (two API instances, worker, PostgreSQL, Redis). Images are built/scanned in GitHub Actions, stored in ECR, and pulled on EC2; GitHub deploys through OIDC-assumed IAM role and SSM Run Command. App banners/backups use a private S3 bucket. Secrets use SSM Parameter Store. Route 53 will independently check HTTPS `/health`; a separate EC2 HTTPS probe drives the CloudWatch alarm in `ap-south-1` and SNS email because Route 53 metrics are only in `us-east-1`, which this project cannot use for regional resources.
 
-The user authorized proceeding with recommended choices and asked that the project be committed and pushed normally using Git author `Arshu-1104 <arshitha1029@gmail.com>`. The bucket, IAM roles, SSM parameters, SNS topic, budget, ECR, web-only security group, Elastic IP, `t3.small`, and regional custom-metric health alarm are created. Route 53 HTTPS check, production CI deployment, and repository push remain.
+The user authorized proceeding with recommended choices and asked that the project be committed and pushed normally using Git author `Arshu-1104 <arshitha1029@gmail.com>`. The bucket, IAM roles, SSM parameters, SNS topic, budget, ECR, web-only security group, Elastic IP, `t3.small`, regional custom-metric health alarm, and initial source push are complete. Route 53 HTTPS check and production CI deployment remain.
 
 ### Estimate
 
@@ -111,17 +114,16 @@ The earlier canary-based estimate below is superseded and must not be used for t
 | Route 53 standard HTTPS health check of an AWS endpoint | $1.00 (base check free for the first 50; HTTPS optional feature $1.00) |
 | Route 53 check if billed as a non-AWS endpoint | $2.75 ($0.75 base + $2.00 HTTPS option) |
 | One standard CloudWatch alarm metric in Mumbai | $0.10 |
-| One custom CloudWatch metric for endpoint health | pricing to be confirmed; likely an additional custom-metric charge |
+| One custom CloudWatch metric for endpoint health | $0.30 |
 | SNS email | $0 at low volume; first 1,000 email notifications/month are free |
 
-The Route 53 + standard alarm subtotal is approximately $1.10/month if AWS classifies the EC2 public endpoint as an AWS endpoint, or $2.85/month if it is billed as non-AWS, plus the custom metric charge. Route 53 metrics themselves are available only in `us-east-1`; this deployment does not create an alarm outside the selected Region. Classification and custom metric pricing should be confirmed on the bill. A customer-managed KMS key for SNS encryption would add about $1/month plus request charges; the user chose an unencrypted topic. Estimate excludes taxes and credits. Full deployment monthly cost is not yet recalculated for the revised design.
+The Route 53 + standard alarm + custom metric subtotal is approximately $1.40/month if AWS classifies the EC2 public endpoint as an AWS endpoint, or $3.15/month if it is billed as non-AWS. Route 53 metrics themselves are available only in `us-east-1`; this deployment does not create an alarm outside the selected Region. Classification should be confirmed on the bill. A customer-managed KMS key for SNS encryption would add about $1/month plus request charges; the user chose an unencrypted topic. Estimate excludes taxes and credits. Full deployment monthly cost is not yet recalculated for the revised design.
 
 The `t3.small` has only 2 GiB RAM for two APIs, PostgreSQL, Redis, worker, and Nginx. Swap mitigates OOM risk but is slow; this is a constrained demo host, not a resilient production topology.
 
 ## Pending
 
-- Initialize local Git, commit the reviewed files with the requested author and required Copilot co-author trailer, and push normally to the inspected empty `main` branch; never force-push.
-- Build the application image in GitHub Actions only; deploy by pulling from ECR, never building on EC2.
+- Verify the follow-up GitHub Actions run after the Trivy tag fix; build the image in GitHub Actions only and deploy by pulling from ECR, never building on EC2.
 - Resolve SSM Run Command `AccessDenied`, finish deployment and public HTTPS; create Route 53 health check; get a datapoint and verify the CloudWatch alarm and email.
 - Test SIGTERM behavior, Nginx failover, sequential API/worker rollout, migration-once behavior, automatic rollback, and a deliberate broken-image rollback demo.
 - Configure DuckDNS at the user's end, confirm the SNS email subscription, then verify the live domain and HTTPS.
