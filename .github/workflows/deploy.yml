@@ -89,11 +89,13 @@ jobs:
           REGISTRY: ${{ steps.login-ecr.outputs.registry }}
         run: |
           set -euo pipefail
-          command="if [ -d /opt/ticket-booking/.git ]; then git -c safe.directory=/opt/ticket-booking -C /opt/ticket-booking pull --ff-only origin main; else git clone https://github.com/${GITHUB_REPOSITORY}.git /opt/ticket-booking; fi && bash /opt/ticket-booking/ops/deploy.sh '${REGISTRY}/ticket-booking-api:sha-${GITHUB_SHA}'"
+          command="if [ -d /opt/ticket-booking/.git ]; then git -c safe.directory=/opt/ticket-booking -C /opt/ticket-booking pull --ff-only origin main; else git clone https://github.com/${GITHUB_REPOSITORY}.git /opt/ticket-booking; fi && bash /opt/ticket-booking/ops/deploy.sh ${REGISTRY}/ticket-booking-api:sha-${GITHUB_SHA}"
           parameters="$(jq -cn --arg command "$command" '{commands:[$command]}')"
           command_id="$(aws ssm send-command \
             --document-name AWS-RunShellScript \
             --instance-ids "$INSTANCE_ID" \
+            --max-concurrency 1 \
+            --max-errors 0 \
             --parameters "$parameters" \
             --query Command.CommandId \
             --output text)"
