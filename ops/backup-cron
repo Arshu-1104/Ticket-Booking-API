@@ -1,0 +1,1 @@
+15 2 * * * root cd /opt/ticket-booking && /usr/bin/env bash scripts/backup.sh 2>&1 | /usr/bin/logger -t ticket-booking-backup

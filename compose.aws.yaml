@@ -1,0 +1,24 @@
+x-aws-logging: &aws-logging
+  driver: awslogs
+  options:
+    awslogs-region: ${AWS_REGION:-ap-south-1}
+    awslogs-group: /ticket-booking/production
+    awslogs-create-group: "false"
+
+services:
+  nginx:
+    logging: *aws-logging
+  api1:
+    logging: *aws-logging
+  api2:
+    logging: *aws-logging
+  worker:
+    logging: *aws-logging
+  postgres:
+    logging: *aws-logging
+  redis:
+    logging: *aws-logging
+  migrate:
+    logging: *aws-logging
+  seed-admin:
+    logging: *aws-logging

@@ -1,0 +1,138 @@
+# Ticket Booking API - Handoff
+
+Updated: 2027-01-01
+
+## Completed
+
+- Express API with JWT login, bcrypt passwords, user/admin roles, event creation, S3 presigned banner-upload URLs, booking/cancellation, Redis-backed rate limiting, and DB/Redis health checks.
+- PostgreSQL migration with row locking and a partial unique index that prevents two active bookings for one event seat while allowing cancelled seats to be booked again.
+- Separate BullMQ confirmation worker with retries and an idempotent `pending` to `confirmed` transition.
+- Multi-stage, non-root Docker image; Compose definitions for Nginx, two API services, worker, PostgreSQL, Redis, migrations, seeding, and integration testing. Only Nginx publishes ports; Compose has no image build directives.
+- Postman collection and `.env.example`; no real secrets committed.
+- Graceful SIGTERM handling for API and worker is implemented, but not yet tested.
+
+## Tested
+
+Command run from the project root:
+
+```powershell
+$env:JWT_SECRET='local-only-test-secret-not-for-production-123456'
+$env:POSTGRES_PASSWORD='local-test-db-password'
+$env:ADMIN_EMAIL='integration-admin@example.test'
+$env:ADMIN_PASSWORD='local-test-admin-password-please'
+$env:APP_IMAGE='ticket-booking-api:local-only-placeholder'
+docker compose --profile test run --rm integration-test
+```
+
+Actual test result:
+
+```text
+# Applied migration 001-initial.sql
+# Seeded admin account integration-admin@example.test
+# Subtest: only one active booking wins, and a cancelled seat can be rebooked
+ok 1 - only one active booking wins, and a cancelled seat can be rebooked
+1..1
+# tests 1
+# pass 1
+# fail 0
+# skipped 0
+```
+
+The integration test sent 20 concurrent requests for one seat and verified exactly one booking succeeded, processed the same confirmation twice, then cancelled and successfully rebooked a different seat. The Docker test-only PostgreSQL and Redis containers and their Compose volumes were removed after the test.
+
+Earlier checks passed: `npm audit` reported 0 vulnerabilities, JavaScript syntax checks passed, Compose configuration parsed, and the Postman collection parsed as JSON.
+
+## AWS inventory (read-only, before provisioning)
+
+Region: `ap-south-1`. Inventory calls completed on 2026-12-31; no project workload resources were found:
+
+- EC2 instances, EBS volumes, Elastic IPs, NAT gateways, and network interfaces: none.
+- ECR repositories, regional S3 buckets, load balancers, ACM certificates: none.
+- RDS instances/clusters and ElastiCache clusters/replication groups: none.
+- SSM parameters/managed nodes, CloudWatch log groups/alarms, SNS topics, and active CloudFormation stacks: none.
+- Existing network baseline: one default VPC, three default subnets, default security group, one attached Internet Gateway, and one main route table. The default security group permits traffic only within itself; no public ingress rule was present.
+- Relevant global IAM inventory found one AWS-managed SSM host-management role; no matching instance profile was found.
+- No IAM OIDC identity providers were present.
+- AWS project plan state reported FREE / ACTIVE and $100 USD remaining credits, expiring 2027-06-30. Credits do not guarantee that every resource is free or eligible.
+
+This initial inventory was read-only; the separate approved provisioning actions below occurred afterward.
+
+## GitHub repository inspection
+
+- Inspected `https://github.com/Arshu-1104/Ticket-Booking-API` read-only. GitHub reports it is public and empty: no default branch, files, or branches.
+- The local workspace is not a Git repository and has no configured remote.
+- No local `.env` file was found. `.gitignore` excludes `.env`; `.env.example` contains placeholders only.
+- Nothing has been pushed. When pushing is approved, initialize a new local `main` branch and push normally; never force-push. Keep `.env`, credentials, and real secrets untracked.
+
+## AWS target preflight (read-only)
+
+- Rechecked `ap-south-1` before provisioning: no EC2 instances, EBS volumes, Elastic IPs, ECR repositories, S3 buckets, target security group, or Route 53 health checks existed.
+- The existing default VPC has three public-on-launch subnets; no existing project resource was reused or overwritten.
+- No resources were created during this preflight.
+
+## AWS provisioning (approved subset)
+
+- Created private ECR repository `ticket-booking-api` in `ap-south-1`.
+- Verified tag mutability `IMMUTABLE`, push-time basic scanning enabled, and AES-256 encryption.
+- Configured ECR lifecycle retention for the ten newest `sha-` images, preserving rollback targets.
+- Created security group `sg-0f624462b8250ba45` in the default VPC, with inbound TCP 80 and 443 from `0.0.0.0/0` only; no SSH ingress.
+- Allocated Elastic IP `13.200.195.21` (`eipalloc-094056225ddcc5b12`). It is not yet associated and can incur public IPv4 charges until associated or released.
+- Created S3 bucket `ticket-booking-353747665578-ap-south-1-an` in `ap-south-1`; verified versioning, SSE-S3, bucket keys, SSE-C blocked, all four public-access-block settings enabled, BucketOwnerEnforced ownership, HTTPS-only bucket policy, and ABAC enabled.
+- S3 server access logging is intentionally disabled per user choice; this reduces audit visibility and does not satisfy an access-log requirement.
+- Configured backup-object expiry after 30 days and noncurrent-version expiry after 30 days.
+- Created CloudWatch log group `/ticket-booking/production` with 14-day retention.
+- Created GitHub Actions OIDC provider, `TicketBookingGitHubActionsRole`, and `TicketBookingEC2Role` with `TicketBookingInstanceProfile`; Access Analyzer validated the custom policies with no errors. GitHub trust validation returned one informational audience-claim suggestion; it uses exact `StringEquals` conditions for the `aud` and `main` branch subject.
+- Created five SSM SecureString parameters under `/ticket-booking/prod/` for JWT, database, admin, and ACME settings; secret values were not printed or added to files.
+- Created SNS topic `ticket-booking-alerts` and requested an email subscription. The topic is unencrypted per the user's choice; subscription status is `PendingConfirmation`.
+- Created CloudWatch alarm `ticket-booking-endpoint-unhealthy` in `ap-south-1` with a restricted SNS publish policy. Because AWS publishes Route 53 health-check metrics only in `us-east-1` (not permitted for this project's regional resources), an EC2 one-minute public HTTPS probe publishes the equivalent application-health metric in `ap-south-1`. This alarm is not directly wired to Route 53's metric.
+- Created a $50/month AWS Budget with email alerts at 80% actual spend and 100% forecasted spend. Budget alerts can lag and do not cap or stop spending.
+- Launched `t3.small` instance `i-079652ec0bea9c05f` using AL2023, 20 GB encrypted gp3, the scoped instance profile, and the web-only security group. Associated Elastic IP `13.200.195.21`; verified IMDSv2 required and hop limit 2.
+- Verified from EC2 console output that Docker, Docker Compose v5.8.1 (checksum verified), Git, cron, and 2 GiB swap installed successfully; SSM agent is online.
+- SSM Run Command attempts fail with `AccessDenied` before command start, even though CloudTrail shows the SSM node role successfully makes `UpdateInstanceInformation` and `AmazonSSMManagedInstanceCore` is attached. This blocks automated deployment and needs investigation.
+- No image has been pushed.
+- Route 53 HTTPS health check cannot be created until the public domain resolves to the EIP and HTTPS is live; DuckDNS currently resolves to `106.192.255.105`, not `13.200.195.21`.
+- CloudWatch alarm is configured but currently `ALARM` due to no probe datapoints; SNS email is still pending confirmation and no delivery has been verified.
+- User-selected S3 backup bucket name: `ticket-booking-353747665578-ap-south-1-an`.
+- User explicitly selected no S3 access logging. The bucket will still have versioning, default SSE-S3 encryption, blocked public access, and a TLS-only bucket policy; the absence of access logs is an acknowledged tradeoff.
+- User selected an unencrypted SNS topic for status-only alarm email; subscription confirmation remains required. The email address is intentionally not copied into this handoff.
+
+## Approved deployment plan (partially authorized; provisioning in progress)
+
+Single EC2 host in `ap-south-1`, using the existing default VPC/public subnet and the web-only security group above. DuckDNS must point `arshitha-tickets.duckdns.org` at `13.200.195.21`. Nginx terminates Let's Encrypt TLS and proxies to the Compose stack (two API instances, worker, PostgreSQL, Redis). Images are built/scanned in GitHub Actions, stored in ECR, and pulled on EC2; GitHub deploys through OIDC-assumed IAM role and SSM Run Command. App banners/backups use a private S3 bucket. Secrets use SSM Parameter Store. Route 53 will independently check HTTPS `/health`; a separate EC2 HTTPS probe drives the CloudWatch alarm in `ap-south-1` and SNS email because Route 53 metrics are only in `us-east-1`, which this project cannot use for regional resources.
+
+The user authorized proceeding with recommended choices and asked that the project be committed and pushed normally using Git author `Arshu-1104 <arshitha1029@gmail.com>`. The bucket, IAM roles, SSM parameters, SNS topic, budget, ECR, web-only security group, Elastic IP, `t3.small`, and regional custom-metric health alarm are created. Route 53 HTTPS check, production CI deployment, and repository push remain.
+
+### Estimate
+
+The earlier canary-based estimate below is superseded and must not be used for this Route 53 design. Pricing API list prices checked 2027-01-01:
+
+| Monitoring item | Approximate list cost/month |
+|---|---:|
+| Route 53 standard HTTPS health check of an AWS endpoint | $1.00 (base check free for the first 50; HTTPS optional feature $1.00) |
+| Route 53 check if billed as a non-AWS endpoint | $2.75 ($0.75 base + $2.00 HTTPS option) |
+| One standard CloudWatch alarm metric in Mumbai | $0.10 |
+| One custom CloudWatch metric for endpoint health | pricing to be confirmed; likely an additional custom-metric charge |
+| SNS email | $0 at low volume; first 1,000 email notifications/month are free |
+
+The Route 53 + standard alarm subtotal is approximately $1.10/month if AWS classifies the EC2 public endpoint as an AWS endpoint, or $2.85/month if it is billed as non-AWS, plus the custom metric charge. Route 53 metrics themselves are available only in `us-east-1`; this deployment does not create an alarm outside the selected Region. Classification and custom metric pricing should be confirmed on the bill. A customer-managed KMS key for SNS encryption would add about $1/month plus request charges; the user chose an unencrypted topic. Estimate excludes taxes and credits. Full deployment monthly cost is not yet recalculated for the revised design.
+
+The `t3.small` has only 2 GiB RAM for two APIs, PostgreSQL, Redis, worker, and Nginx. Swap mitigates OOM risk but is slow; this is a constrained demo host, not a resilient production topology.
+
+## Pending
+
+- Initialize local Git, commit the reviewed files with the requested author and required Copilot co-author trailer, and push normally to the inspected empty `main` branch; never force-push.
+- Build the application image in GitHub Actions only; deploy by pulling from ECR, never building on EC2.
+- Resolve SSM Run Command `AccessDenied`, finish deployment and public HTTPS; create Route 53 health check; get a datapoint and verify the CloudWatch alarm and email.
+- Test SIGTERM behavior, Nginx failover, sequential API/worker rollout, migration-once behavior, automatic rollback, and a deliberate broken-image rollback demo.
+- Configure DuckDNS at the user's end, confirm the SNS email subscription, then verify the live domain and HTTPS.
+- Test backup/restore and rollout/rollback end-to-end; no live URL exists yet.
+
+## Next local verification
+
+With `.env` configured using disposable local values:
+
+```powershell
+docker compose --profile test run --rm integration-test
+```
+
+The previously run command and result are the evidence above; repeat only if code changes affect the tested paths.

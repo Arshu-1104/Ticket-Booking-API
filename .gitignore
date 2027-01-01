@@ -1,0 +1,9 @@
+node_modules/
+.env
+.env.*
+!.env.example
+.mcp.json
+.vscode/mcp.json
+.github/copilot-instructions.md
+coverage/
+*.log

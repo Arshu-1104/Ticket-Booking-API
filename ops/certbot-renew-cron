@@ -1,0 +1,1 @@
+0 3 * * * root cd /opt/ticket-booking && /usr/bin/env docker compose -f compose.yaml -f compose.aws.yaml --profile ops run --rm certbot renew --webroot --webroot-path /var/www/certbot --quiet && /usr/bin/env docker compose -f compose.yaml -f compose.aws.yaml exec -T nginx nginx -s reload

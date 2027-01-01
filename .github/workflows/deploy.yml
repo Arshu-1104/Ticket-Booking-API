@@ -1,0 +1,105 @@
+name: Test, scan, and deploy
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ticket-booking-production
+  cancel-in-progress: false
+
+jobs:
+  test-build-scan:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Create disposable test credentials
+        run: |
+          echo "JWT_SECRET=$(openssl rand -hex 32)" >> "$GITHUB_ENV"
+          echo "POSTGRES_PASSWORD=$(openssl rand -hex 24)" >> "$GITHUB_ENV"
+          echo "ADMIN_PASSWORD=$(openssl rand -hex 24)" >> "$GITHUB_ENV"
+          echo "ADMIN_EMAIL=ci-admin@example.test" >> "$GITHUB_ENV"
+          echo "APP_IMAGE=ticket-booking-api:ci-${GITHUB_SHA}" >> "$GITHUB_ENV"
+
+      - name: Run Docker integration tests
+        run: docker compose --profile test run --rm integration-test
+
+      - name: Build image
+        run: docker build --tag ticket-booking-api:${GITHUB_SHA} .
+
+      - name: Scan image for HIGH and CRITICAL vulnerabilities
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          image-ref: ticket-booking-api:${{ github.sha }}
+          format: table
+          severity: HIGH,CRITICAL
+          exit-code: "1"
+          ignore-unfixed: false
+
+      - name: Save image for publish job
+        run: docker save ticket-booking-api:${GITHUB_SHA} | gzip > ticket-booking-api.tar.gz
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ticket-booking-image
+          path: ticket-booking-api.tar.gz
+          retention-days: 1
+
+  publish-deploy:
+    needs: test-build-scan
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: ticket-booking-image
+
+      - name: Load tested image
+        run: gunzip -c ticket-booking-api.tar.gz | docker load
+
+      - name: Configure AWS credentials with GitHub OIDC
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ap-south-1
+
+      - name: Login to ECR
+        id: login-ecr
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: Publish immutable commit image
+        env:
+          REGISTRY: ${{ steps.login-ecr.outputs.registry }}
+        run: |
+          docker tag ticket-booking-api:${GITHUB_SHA} "$REGISTRY/ticket-booking-api:sha-${GITHUB_SHA}"
+          docker push "$REGISTRY/ticket-booking-api:sha-${GITHUB_SHA}"
+
+      - name: Deploy through Systems Manager
+        env:
+          INSTANCE_ID: ${{ vars.EC2_INSTANCE_ID }}
+          REGISTRY: ${{ steps.login-ecr.outputs.registry }}
+        run: |
+          set -euo pipefail
+          command="if [ -d /opt/ticket-booking/.git ]; then git -C /opt/ticket-booking pull --ff-only origin main; else git clone https://github.com/${GITHUB_REPOSITORY}.git /opt/ticket-booking; fi && bash /opt/ticket-booking/ops/deploy.sh '${REGISTRY}/ticket-booking-api:sha-${GITHUB_SHA}'"
+          parameters="$(jq -cn --arg command "$command" '{commands:[$command]}')"
+          command_id="$(aws ssm send-command \
+            --document-name AWS-RunShellScript \
+            --instance-ids "$INSTANCE_ID" \
+            --parameters "$parameters" \
+            --query Command.CommandId \
+            --output text)"
+          aws ssm wait command-executed --command-id "$command_id" --instance-id "$INSTANCE_ID"
+          aws ssm get-command-invocation \
+            --command-id "$command_id" \
+            --instance-id "$INSTANCE_ID" \
+            --query '{Status:Status,Output:StandardOutputContent,Error:StandardErrorContent}' \
+            --output json

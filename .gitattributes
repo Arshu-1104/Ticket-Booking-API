@@ -1,0 +1,4 @@
+*.sh text eol=lf
+ops/backup-cron text eol=lf
+ops/certbot-renew-cron text eol=lf
+ops/healthcheck-cron text eol=lf
