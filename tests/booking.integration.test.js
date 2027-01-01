@@ -27,6 +27,31 @@ test('only one active booking wins, and a cancelled seat can be rebooked', {
   await migrate();
   await seedAdmin();
 
+  const originalRateLimitMax = process.env.RATE_LIMIT_MAX;
+  process.env.RATE_LIMIT_MAX = '1';
+  const healthTestApp = createApp();
+  if (originalRateLimitMax === undefined) {
+    delete process.env.RATE_LIMIT_MAX;
+  } else {
+    process.env.RATE_LIMIT_MAX = originalRateLimitMax;
+  }
+
+  const healthTestServer = createServer(healthTestApp);
+  await new Promise((resolve) => healthTestServer.listen(0, '127.0.0.1', resolve));
+  const healthAddress = healthTestServer.address();
+  try {
+    const responses = await Promise.all([
+      fetch(`http://127.0.0.1:${healthAddress.port}/health`),
+      fetch(`http://127.0.0.1:${healthAddress.port}/health`)
+    ]);
+    await Promise.all(responses.map((response) => response.arrayBuffer()));
+    assert.deepEqual(responses.map((response) => response.status), [200, 200]);
+  } finally {
+    await new Promise((resolve, reject) => healthTestServer.close(
+      (error) => error ? reject(error) : resolve()
+    ));
+  }
+
   const server = createServer(createApp());
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   const address = server.address();

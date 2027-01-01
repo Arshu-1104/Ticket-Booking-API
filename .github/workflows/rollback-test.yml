@@ -1,0 +1,182 @@
+name: Production rollback proof
+
+on:
+  workflow_dispatch:
+    inputs:
+      base_image_tag:
+        description: "Currently deployed healthy ECR tag (sha- followed by 40 hex characters)"
+        required: true
+        type: string
+      confirm_production_test:
+        description: "Confirm a temporary unhealthy image will be deployed to api1"
+        required: true
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ticket-booking-production
+  cancel-in-progress: false
+
+jobs:
+  rollback-test:
+    if: github.ref == 'refs/heads/main' && inputs.confirm_production_test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Validate healthy base image tag
+        env:
+          BASE_IMAGE_TAG: ${{ inputs.base_image_tag }}
+        run: |
+          if [[ ! "$BASE_IMAGE_TAG" =~ ^sha-[0-9a-f]{40}$ ]]; then
+            echo "Expected sha- followed by 40 hexadecimal characters" >&2
+            exit 2
+          fi
+
+      - name: Configure AWS credentials with GitHub OIDC
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ap-south-1
+
+      - name: Login to ECR
+        id: login-ecr
+        uses: aws-actions/amazon-ecr-login@v2
+
+      - name: Build deliberately unhealthy image
+        env:
+          BASE_IMAGE_TAG: ${{ inputs.base_image_tag }}
+          REGISTRY: ${{ steps.login-ecr.outputs.registry }}
+        run: |
+          docker build \
+            --file Dockerfile.rollback-test \
+            --build-arg "BASE_IMAGE=${REGISTRY}/ticket-booking-api:${BASE_IMAGE_TAG}" \
+            --tag ticket-booking-api:rollback-test .
+
+      - name: Scan image for HIGH and CRITICAL vulnerabilities
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          image-ref: ticket-booking-api:rollback-test
+          format: table
+          severity: HIGH,CRITICAL
+          exit-code: "1"
+          ignore-unfixed: false
+
+      - name: Push test image, observe health, verify rollback, and clean up
+        env:
+          BASE_IMAGE_TAG: ${{ inputs.base_image_tag }}
+          INSTANCE_ID: ${{ vars.EC2_INSTANCE_ID }}
+          REGISTRY: ${{ steps.login-ecr.outputs.registry }}
+        run: |
+          set -Eeuo pipefail
+          image_tag="sha-${GITHUB_SHA}-rollback-test"
+          image_uri="${REGISTRY}/ticket-booking-api:${image_tag}"
+          docker tag ticket-booking-api:rollback-test "$image_uri"
+          docker push "$image_uri"
+
+          probe_log="${RUNNER_TEMP}/rollback-health-probe.log"
+          stop_file="${RUNNER_TEMP}/rollback-health-probe.stop"
+          probe_pid=""
+          command_terminal=false
+          : > "$probe_log"
+          rm -f "$stop_file"
+
+          cleanup() {
+            local exit_code=$?
+            if [[ -n "$probe_pid" ]]; then
+              touch "$stop_file"
+              kill "$probe_pid" 2>/dev/null || true
+              wait "$probe_pid" 2>/dev/null || true
+            fi
+            if [[ "$command_terminal" == true ]]; then
+              echo "Temporary ECR tag retained for explicit cleanup: ${image_tag}"
+            else
+              echo "Temporary ECR tag retained because SSM did not reach a terminal state: ${image_tag}" >&2
+            fi
+            exit "$exit_code"
+          }
+          trap cleanup EXIT
+
+          (
+            while [[ ! -e "$stop_file" ]]; do
+              if status="$(curl --silent --show-error --max-time 4 \
+                --output /dev/null --write-out '%{http_code}' \
+                https://arshitha-tickets.duckdns.org/health 2>/dev/null)"; then
+                :
+              else
+                status=000
+              fi
+              printf '%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%S.%3NZ)" "$status" >> "$probe_log"
+              sleep 0.25
+            done
+          ) &
+          probe_pid=$!
+          sleep 2
+          command="cd /opt/ticket-booking && bash ops/rollback-test.sh '${image_uri}' '${BASE_IMAGE_TAG}'"
+          umask 077
+          parameters_file="${RUNNER_TEMP}/rollback-test-ssm-parameters.json"
+          jq -n --arg command "$command" '{commands:[$command]}' > "$parameters_file"
+          command_id="$(aws ssm send-command \
+            --region ap-south-1 \
+            --document-name AWS-RunShellScript \
+            --instance-ids "$INSTANCE_ID" \
+            --parameters "file://${parameters_file}" \
+            --max-concurrency 1 --max-errors 0 \
+            --query Command.CommandId --output text)"
+          rm -f "$parameters_file"
+
+          command_status="Pending"
+          for attempt in $(seq 1 90); do
+            command_status="$(aws ssm list-command-invocations \
+              --region ap-south-1 \
+              --command-id "$command_id" \
+              --details \
+              --query 'CommandInvocations[0].Status' --output text)"
+            case "$command_status" in
+              Success|Cancelled|TimedOut|Failed|DeliveryTimedOut|ExecutionTimedOut|Undeliverable|Terminated)
+                command_terminal=true
+                break
+                ;;
+            esac
+            sleep 10
+          done
+
+          if [[ "$command_terminal" != true ]]; then
+            echo "SSM rollback command did not reach a terminal status within 15 minutes" >&2
+            exit 1
+          fi
+          invocation="$(aws ssm get-command-invocation \
+            --region ap-south-1 \
+            --command-id "$command_id" \
+            --instance-id "$INSTANCE_ID" \
+            --query '{Status:Status,Output:StandardOutputContent,Error:StandardErrorContent}' \
+            --output json)"
+          printf '%s\n' "$invocation" | jq .
+
+          touch "$stop_file"
+          kill "$probe_pid" 2>/dev/null || true
+          wait "$probe_pid" 2>/dev/null || true
+          samples="$(wc -l < "$probe_log" | tr -d ' ')"
+          failures="$(awk '$2 != "200" { count++ } END { print count+0 }' "$probe_log")"
+          printf 'Health probe result: %s samples at 250ms interval; %s non-200 responses\n' \
+            "$samples" "$failures"
+          if [[ "$failures" -gt 0 ]]; then
+            awk '$2 != "200" { print }' "$probe_log"
+          fi
+
+          if [[ "$command_status" != Success || "$(printf '%s' "$invocation" | jq -r .Status)" != Success ]]; then
+            echo "Rollback verification command did not succeed: ${command_status}" >&2
+            exit 1
+          fi
+          if [[ "$samples" -lt 1 || "$failures" -ne 0 ]]; then
+            echo "Availability probe did not observe uninterrupted HTTP 200 responses" >&2
+            exit 1
+          fi
+          echo "ROLLBACK_PROOF_PASS: automatic rollback succeeded with zero failed health probes"
+          echo "ROLLBACK_TEST_ECR_TAG=${image_tag}"

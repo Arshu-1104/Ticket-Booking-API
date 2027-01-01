@@ -15,6 +15,7 @@ fi
 : "${POSTGRES_USER:=ticket}"
 : "${POSTGRES_DB:=ticket_booking}"
 
+readonly expected_bucket_owner="353747665578"
 compose=(docker compose -f compose.yaml -f compose.aws.yaml)
 timestamp="$(date -u +%Y%m%dT%H%M%SZ)"
 backup_file="$(mktemp)"
@@ -27,6 +28,7 @@ trap 'rm -f "$backup_file"' EXIT
 
 aws s3 cp "$backup_file" "s3://${S3_BUCKET}/backups/ticket-booking-${timestamp}.dump" \
   --region "$AWS_REGION" \
+  --expected-bucket-owner "$expected_bucket_owner" \
   --only-show-errors
 
 printf 'Backup uploaded: s3://%s/backups/ticket-booking-%s.dump\n' "$S3_BUCKET" "$timestamp"

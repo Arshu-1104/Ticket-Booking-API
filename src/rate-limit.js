@@ -10,6 +10,10 @@ const incrementScript = `
 
 export function redisRateLimit({ windowSeconds, maxRequests }) {
   return async (req, res, next) => {
+    if (req.method === 'GET' && req.path === '/health') {
+      return next();
+    }
+
     try {
       const bucket = Math.floor(Date.now() / (windowSeconds * 1000));
       const key = `rate-limit:${req.ip}:${bucket}`;

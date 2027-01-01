@@ -15,8 +15,8 @@ if [[ $# -ne 1 ]]; then
 fi
 
 new_image="$1"
-if [[ ! "$new_image" =~ ^${account_id}\.dkr\.ecr\.${region}\.amazonaws\.com/${repository}:sha-[0-9a-f]{40}$ ]]; then
-  echo "Expected an immutable ECR image tagged with a 40-character commit SHA" >&2
+if [[ ! "$new_image" =~ ^${account_id}\.dkr\.ecr\.${region}\.amazonaws\.com/${repository}:sha-[0-9a-f]{40}(-rollback-test)?$ ]]; then
+  echo "Expected an immutable sha-<40-hex> ECR image tag, optionally with a rollback-test suffix" >&2
   exit 2
 fi
 

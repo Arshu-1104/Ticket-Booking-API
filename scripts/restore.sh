@@ -17,6 +17,7 @@ fi
 
 : "${AWS_REGION:=ap-south-1}"
 : "${POSTGRES_USER:=ticket}"
+readonly expected_bucket_owner="353747665578"
 backup_source="$1"
 restore_database="${2:-ticket_booking_restore_$(date -u +%Y%m%d%H%M%S)}"
 
@@ -25,7 +26,10 @@ backup_file="$(mktemp)"
 trap 'rm -f "$backup_file"' EXIT
 
 if [[ "$backup_source" == s3://* ]]; then
-  aws s3 cp "$backup_source" "$backup_file" --region "$AWS_REGION" --only-show-errors
+  aws s3 cp "$backup_source" "$backup_file" \
+    --region "$AWS_REGION" \
+    --expected-bucket-owner "$expected_bucket_owner" \
+    --only-show-errors
 else
   cp -- "$backup_source" "$backup_file"
 fi

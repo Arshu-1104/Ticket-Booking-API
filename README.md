@@ -20,13 +20,14 @@ flowchart LR
   Worker --> PostgreSQL
   API1 -->|presigned banner PUT| S3
   API2 -->|presigned banner PUT| S3
-  GitHub -->|OIDC| ECR
-  GitHub -->|SSM Run Command| EC2
+  GitHub -->|OIDC| DeployRole[GitHub deploy role]
+  DeployRole -->|Push immutable image| ECR
+  DeployRole -->|SSM Run Command| SSM[AWS Systems Manager]
+  SSM --> EC2
   EC2 --> ECR
-  EC2 --> SSM
   EC2 --> CloudWatch
   EC2 -->|scheduled pg_dump| S3
-  Route53 -->|HTTPS /health| Nginx
+  Route53[Planned Route 53 check] -.->|not provisioned| Nginx
   CloudWatch --> SNS
 ```
 
@@ -44,7 +45,8 @@ profile. GitHub Actions uses OIDC and SSM rather than stored AWS or SSH keys.
 - BullMQ confirmation jobs retry and the worker's database transition is
   idempotent.
 - Redis stores the shared rate limit across both API instances.
-- `GET /health` checks PostgreSQL and Redis.
+- `GET /health` checks PostgreSQL and Redis and is excluded from rate limiting
+  so instance and uptime probes do not consume client quota.
 
 See `postman/Ticket-Booking-API.postman_collection.json` for example requests.
 The admin account is seeded from `/ticket-booking/prod/ADMIN_EMAIL` and
@@ -83,22 +85,121 @@ instance update. It replaces `api1`, waits for its health check, then replaces
 `api2`; only then does it update the worker. If a rollout fails, it attempts to
 restore the prior image tag and checks service health.
 
-### First deployment sequence
+### Live endpoint and verified deployment
 
-1. Point `arshitha-tickets.duckdns.org` to `13.200.195.21` in DuckDNS.
-2. Push a commit to `main` after setting the two GitHub repository variables.
-3. GitHub Actions clones the public repository onto EC2, deploys the image and
-   obtains the Let's Encrypt certificate via the HTTP-01 challenge.
-4. Verify `https://arshitha-tickets.duckdns.org/health` returns HTTP 200.
-5. Confirm the SNS email subscription so alarm notifications can be delivered.
+Live URL: <https://arshitha-tickets.duckdns.org>
 
-Route 53 metrics are only available in `us-east-1`. This deployment keeps
-regional resources in `ap-south-1`; therefore Route 53 monitors the HTTPS
-endpoint independently, while a one-minute EC2 probe publishes the same
-endpoint's status as a custom metric in `ap-south-1`. The CloudWatch alarm on
-that metric sends SNS email. The Route 53 health-check resource can only be
-created after the hostname and HTTPS endpoint are healthy, because protocol,
-port, and address are immutable on that check.
+The successful end-to-end GitHub Actions deployment is
+[run 53088539812, attempt 3](https://github.com/Arshu-1104/Ticket-Booking-API/actions/runs/53088539812).
+It passed integration tests, image build, HIGH/CRITICAL Trivy scan, OIDC
+authentication, ECR push, and SSM deployment. Deployed image:
+`sha-6bf7792b0d462e9d422c85eef2258b88aaf8138f` (digest
+`sha256:e76b7191918f08b0b708706de11e56b34092d425fc27b0e5eb095d6425bc6911`).
+
+Verified live health response:
+
+```text
+HTTP/1.1 200 OK
+{"status":"ok","checks":{"database":"ok","redis":"ok"}}
+```
+
+TLS chain validation passed using TLS 1.3 and a Let's Encrypt `YE2` certificate
+expiring at `2027-04-01T04:01:05Z`. The host has a daily 03:00 UTC renewal cron;
+a `certbot renew --dry-run` has not yet been run.
+
+### Deploy and rollback
+
+Normal deployments happen on pushes to `main`: GitHub Actions tests, builds,
+scans, pushes an immutable ECR image, and deploys through OIDC and SSM. The
+deploy script updates one API instance at a time and waits for health before
+continuing. If a health gate fails, it restores the previously configured
+image. Do not edit `.env` or put production credentials in GitHub.
+
+For a manual rollback, choose a previously successful immutable ECR tag and run
+the deploy script through Systems Manager Run Command on EC2:
+
+```bash
+INSTANCE_ID=i-079652ec0bea9c05f
+# Replace the tag with a retained sha-<40-hex> image from a successful deployment.
+IMAGE='353747665578.dkr.ecr.ap-south-1.amazonaws.com/ticket-booking-api:sha-REPLACE_WITH_40_HEX_TAG'
+PARAMETERS=$(jq -cn --arg image "$IMAGE" \
+  '{commands:["cd /opt/ticket-booking && bash ops/deploy.sh " + $image]}')
+COMMAND_ID=$(aws ssm send-command \
+  --region ap-south-1 \
+  --document-name AWS-RunShellScript \
+  --instance-ids "$INSTANCE_ID" \
+  --parameters "$PARAMETERS" \
+  --max-concurrency 1 --max-errors 0 \
+  --query Command.CommandId --output text)
+aws ssm wait command-executed \
+  --region ap-south-1 \
+  --command-id "$COMMAND_ID" \
+  --instance-id "$INSTANCE_ID"
+aws ssm get-command-invocation \
+  --region ap-south-1 \
+  --command-id "$COMMAND_ID" \
+  --instance-id "$INSTANCE_ID" \
+  --query '{Status:Status,Output:StandardOutputContent,Error:StandardErrorContent}'
+```
+
+The command requires an operator identity allowed to send the scoped SSM
+command. A deliberate broken-image rollback drill and continuous availability
+probe have not yet been run.
+
+### Production verification helpers
+
+- `python3 scripts/production-smoke-test.py` is run on EC2. It reads the admin
+  credentials from SSM into process memory, creates a clearly named demo event,
+  uploads a tiny PNG through the presigned S3 URL, verifies the booking flow and
+  worker, and cancels all test bookings. The event and banner are retained for
+  the demo; the script never prints credentials or tokens.
+- `bash scripts/backup-restore-smoke-test.sh` creates an S3 backup, restores it
+  to a separate uniquely named database, checks the public table count, then
+  drops only that test database. The backup object is retained.
+- The `Production rollback proof` workflow is manually dispatched on `main`
+  with the healthy ECR tag and an explicit confirmation input. It builds a
+  failing test image from the healthy image, runs the existing sequential
+  rollout and rollback, and probes public `/health` every 250 ms. The temporary
+  ECR tag is left for explicit cleanup after the result is captured.
+
+### TLS renewal
+
+The host's daily cron runs Certbot webroot renewal and reloads Nginx after
+success. To validate the ACME challenge without replacing the live certificate,
+run this on the EC2 host:
+
+```bash
+docker compose -f compose.yaml -f compose.aws.yaml --profile ops run --rm certbot \
+  renew --dry-run --webroot --webroot-path /var/www/certbot --quiet
+```
+
+### Backup and restore
+
+Run these commands on EC2. The backup script writes a timestamped custom-format
+PostgreSQL dump to the private S3 bucket. Restore it into a separate database,
+verify it, and only then drop that test database.
+
+```bash
+cd /opt/ticket-booking
+bash scripts/backup.sh
+aws s3 ls s3://ticket-booking-353747665578-ap-south-1-an/backups/ --region ap-south-1
+
+# Set BACKUP_URI to the exact URI printed by backup.sh and use a unique name.
+BACKUP_URI='s3://ticket-booking-353747665578-ap-south-1-an/backups/REPLACE_WITH_BACKUP_FILE.dump'
+RESTORE_DB=ticket_booking_restore_20270101T051500Z
+bash scripts/restore.sh "$BACKUP_URI" "$RESTORE_DB"
+
+docker compose -f compose.yaml -f compose.aws.yaml exec -T postgres \
+  psql -U ticket -d "$RESTORE_DB" \
+  -Atc "SELECT count(*) FROM information_schema.tables WHERE table_schema='public' AND table_type='BASE TABLE';"
+
+# Only after checking the restored database:
+docker compose -f compose.yaml -f compose.aws.yaml exec -T postgres \
+  dropdb -U ticket "$RESTORE_DB"
+```
+
+The production S3 backup and separate-database restore have not yet been
+executed. The S3 lifecycle policy expires backup objects after 30 days.
 
 ## Backup, restore, rollback
 
@@ -135,9 +236,10 @@ Before a real production restore, stop writes and take a fresh backup.
 - Logs: Docker `awslogs` driver to `/ticket-booking/production`, 14-day retention.
 - Billing: $50 monthly budget; email notifications at 80% actual spend and 100%
   forecast. This alerts but does not stop or cap charges.
-- Monitoring: Route 53 checks the public HTTPS `/health` endpoint. An EC2
-  one-minute probe publishes `TicketBooking/Health/EndpointHealthy` to
-  CloudWatch in `ap-south-1`; the alarm sends status email through SNS.
+- Monitoring: An EC2 one-minute probe publishes
+  `TicketBooking/Health/EndpointHealthy` to CloudWatch in `ap-south-1`; the
+  alarm sends status email through SNS. A Route 53 HTTPS check is not yet
+  provisioned.
 
 The selected low-cost S3 configuration intentionally has S3 server access
 logging disabled. The SNS topic is currently unencrypted by explicit
@@ -155,16 +257,22 @@ the SSM parameters and IAM roles/provider, and delete the AWS Budget if no
 longer needed. Review the AWS bill after cleanup; a budget alert is not a
 spending cap.
 
-## Current status and unfinished work
+## Not finished
 
-The local API, Docker integration test, ECR repository, private backup bucket,
-security group, IAM roles, SSM parameters, EC2 host, Elastic IP, CloudWatch log
-group, and budget have been created or tested as recorded in `HANDOFF.md`.
-
-The assignment is **not yet fully deployed**. SSM Run Command is returning
-`AccessDenied` despite the instance appearing online, so CI/CD deployment is
-not verified. The DuckDNS record still points at `106.192.255.105` and needs to
-point at `13.200.195.21`. No live app, HTTPS certificate, Route 53 check, healthy
-CloudWatch metric, or confirmed SNS delivery has been verified. The Docker
-backup/restore procedure still needs a real restore test. A single `t3.small`
-is a constrained demo host, not production-grade high availability.
+- The production API flow (admin login, event/banner upload, booking,
+  duplicate-seat rejection, cancellation, rebooking, and worker confirmation)
+  has not yet been exercised end-to-end.
+- A deliberately unhealthy image has not yet been deployed to verify automatic
+  rollback while continuously probing the public health endpoint.
+- The production S3 backup and restore into a separate database have not yet
+  been tested.
+- Certbot is scheduled daily, but its renewal dry-run has not been verified.
+- The CloudWatch alarm was read-only verified as `OK`; the endpoint-health
+  metric was `1.0` for each of the last ten one-minute datapoints, and the SNS
+  email subscription is confirmed. Actual email delivery has not been tested.
+- Alarm missing-data handling is `breaching`, so loss of the probe will raise an
+  alarm; one datapoint was missing at the last state transition.
+- A Route 53 HTTPS health check has not been created. The current endpoint
+  alarm is driven by an EC2 HTTPS probe in `ap-south-1`.
+- This is one `t3.small` host, not a highly available production topology.
+- There is intentionally no frontend.

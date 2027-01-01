@@ -67,7 +67,10 @@ This initial inventory was read-only; the separate approved provisioning actions
 - GitHub variables `AWS_ROLE_ARN` and `EC2_INSTANCE_ID` are set. The initial workflow run `53087498756` failed before tests because the Trivy action tag could not be resolved. Changed the workflow to published tag `v0.36.0`. Follow-up run `53087722418` resolved the action but failed before tests: Docker could not mount the `node_modules` volume under the read-only `/workspace` bind (`read-only file system`). No tests, image build, scan, publish, or deployment ran in that workflow.
 - Fixed the integration-test service to copy only package manifests, `src`, and `tests` to writable `/tmp` before installing dependencies; source remains mounted read-only and no nested volume is needed. Local Docker verification after the fix passed: 1 test, 0 failures, 0 skipped; `npm ci` reported 0 vulnerabilities. Test containers and volumes were removed.
 - Workflow run `53088079371` passed integration tests and image build, then correctly failed its HIGH/CRITICAL scan: 3 Alpine OS findings (fixed upstream versions available) and 37 Node package findings, including 1 critical, from the bundled npm toolchain. The production runtime does not need npm/Corepack, so the final image now upgrades Alpine packages and removes those toolchains.
-- Workflow run `53088539812` passed integration tests, image build, and HIGH/CRITICAL Trivy scan. Its publish/deploy job failed at GitHub OIDC role assumption (`Not authorized to perform sts:AssumeRoleWithWebIdentity`); ECR login/push and SSM deployment did not run. Read-only inspection confirms the IAM role trust condition matches this repository's `main` branch and `sts.amazonaws.com` audience, and the OIDC provider allows that audience. No matching failed STS event was available in CloudTrail. Organizations access is restricted (`ListParents` returned `AccessDenied`), so inherited service control policies could not be inspected; the exact AWS-side cause remains unresolved. No static AWS keys were added.
+- GitHub documents the immutable OIDC subject format for repositories created after 2026-07-15. This repository was created 2026-12-31; owner ID is `183286790`, repository ID is `1518965853`. After approval, the role trust now exactly matches `repo:Arshu-1104@183286790/Ticket-Booking-API@1518965853:ref:refs/heads/main`, with no wildcards.
+- Workflow `53088539812` first failed OIDC role assumption; after the trust update, its second attempt failed because `ecr:BatchGetImage` was missing. CloudTrail identified the exact denied action and repository ARN. After approval, added only `ecr:BatchGetImage` to the repository-scoped ECR push statement; IAM Access Analyzer returned zero findings.
+- Attempt 3 of workflow `53088539812` passed the integration test, image build, HIGH/CRITICAL Trivy scan, OIDC authentication, ECR push, and SSM deployment. ECR tag `sha-6bf7792b0d462e9d422c85eef2258b88aaf8138f` was pushed with digest `sha256:e76b7191918f08b0b708706de11e56b34092d425fc27b0e5eb095d6425bc6911`. SSM command `214df6ec-7a55-41a7-92ef-8b24c75a5783` completed with status `Success` and response code `0`. The prior diagnostic probes still had generic `AccessDenied` status with empty stdout/stderr; the production deployment command succeeded. No static AWS keys were added.
+- `.gitignore` excludes `.env` and `.env.*` while explicitly allowing `.env.example`.
 - `.gitignore` excludes `.env` and `.env.*` while explicitly allowing `.env.example`.
 
 ## AWS target preflight (read-only)
@@ -89,25 +92,34 @@ This initial inventory was read-only; the separate approved provisioning actions
 - Created CloudWatch log group `/ticket-booking/production` with 14-day retention.
 - Created GitHub Actions OIDC provider, `TicketBookingGitHubActionsRole`, and `TicketBookingEC2Role` with `TicketBookingInstanceProfile`; Access Analyzer validated the custom policies with no errors. GitHub trust validation returned one informational audience-claim suggestion; it uses exact `StringEquals` conditions for the `aud` and `main` branch subject.
 - Created five SSM SecureString parameters under `/ticket-booking/prod/` for JWT, database, admin, and ACME settings; secret values were not printed or added to files.
-- Created SNS topic `ticket-booking-alerts` and requested an email subscription. The topic is unencrypted per the user's choice; subscription status is `PendingConfirmation`.
+- Created SNS topic `ticket-booking-alerts`; the topic is unencrypted per the user's choice. Read-only verification shows one confirmed email subscription; notification delivery has not been tested.
 - Created CloudWatch alarm `ticket-booking-endpoint-unhealthy` in `ap-south-1` with a restricted SNS publish policy. Because AWS publishes Route 53 health-check metrics only in `us-east-1` (not permitted for this project's regional resources), an EC2 one-minute public HTTPS probe publishes the equivalent application-health metric in `ap-south-1`. This alarm is not directly wired to Route 53's metric.
-- Created the health metric publisher and a policy restricted to `cloudwatch:PutMetricData` for the `TicketBooking/Health` namespace. The alarm currently enters `ALARM` when no metric datapoints arrive.
+- Created the health metric publisher and a policy restricted to `cloudwatch:PutMetricData` for the `TicketBooking/Health` namespace. Read-only verification showed the alarm `OK`; the last ten one-minute health datapoints were `1.0`. Missing data is treated as breaching, and the alarm reason mentions one missing datapoint at the last state transition.
 - Created a $50/month AWS Budget with email alerts at 80% actual spend and 100% forecasted spend. Budget alerts can lag and do not cap or stop spending.
 - Launched `t3.small` instance `i-079652ec0bea9c05f` using AL2023, 20 GB encrypted gp3, the scoped instance profile, and the web-only security group. Associated Elastic IP `13.200.195.21`; verified IMDSv2 required and hop limit 2.
 - Verified from EC2 console output that Docker, Docker Compose v5.8.1 (checksum verified), Git, cron, and 2 GiB swap installed successfully; SSM agent is online.
-- SSM Run Command attempts fail with `AccessDenied` before command start, even though CloudTrail shows the SSM node role successfully makes `UpdateInstanceInformation` and `AmazonSSMManagedInstanceCore` is attached. This blocks automated deployment and needs investigation.
-- No image has been pushed.
-- Route 53 HTTPS health check cannot be created until the public domain resolves to the EIP and HTTPS is live; DuckDNS currently resolves to `106.192.255.105`, not `13.200.195.21`.
-- CloudWatch alarm is configured but currently `ALARM` due to no probe datapoints; SNS email is still pending confirmation and no delivery has been verified.
+- Two earlier SSM diagnostic invocations had `AccessDenied`, response code `-1`, and empty stdout/stderr. The production deployment SSM command later succeeded with response code `0`.
+- Published ECR image tag `sha-6bf7792b0d462e9d422c85eef2258b88aaf8138f` with digest `sha256:e76b7191918f08b0b708706de11e56b34092d425fc27b0e5eb095d6425bc6911`.
+- The user updated DuckDNS. DNS resolves `arshitha-tickets.duckdns.org` to `13.200.195.21`; a live HTTPS `/health` request returned HTTP 200 with database and Redis both `ok`.
+- TLS chain validation passed using TLS 1.3 and a Let's Encrypt `YE2` certificate expiring at `2027-04-01T04:01:05Z`. Daily renewal is scheduled for 03:00 UTC; a Certbot dry-run remains pending.
+- Route 53 HTTPS health check has not been created. The alarm state and SNS subscription were independently confirmed read-only. Actual notification delivery remains untested.
 - User-selected S3 backup bucket name: `ticket-booking-353747665578-ap-south-1-an`.
 - User explicitly selected no S3 access logging. The bucket will still have versioning, default SSE-S3 encryption, blocked public access, and a TLS-only bucket policy; the absence of access logs is an acknowledged tradeoff.
-- User selected an unencrypted SNS topic for status-only alarm email; subscription confirmation remains required. The email address is intentionally not copied into this handoff.
+- User selected an unencrypted SNS topic for status-only alarm email; read-only verification shows one confirmed email subscription, but notification delivery has not been tested. The email address is intentionally not copied into this handoff.
 
-## Approved deployment plan (partially authorized; provisioning in progress)
+## Current deployment
 
-Single EC2 host in `ap-south-1`, using the existing default VPC/public subnet and the web-only security group above. DuckDNS must point `arshitha-tickets.duckdns.org` at `13.200.195.21`. Nginx terminates Let's Encrypt TLS and proxies to the Compose stack (two API instances, worker, PostgreSQL, Redis). Images are built/scanned in GitHub Actions, stored in ECR, and pulled on EC2; GitHub deploys through OIDC-assumed IAM role and SSM Run Command. App banners/backups use a private S3 bucket. Secrets use SSM Parameter Store. Route 53 will independently check HTTPS `/health`; a separate EC2 HTTPS probe drives the CloudWatch alarm in `ap-south-1` and SNS email because Route 53 metrics are only in `us-east-1`, which this project cannot use for regional resources.
+Single EC2 host in `ap-south-1`, using the existing default VPC/public subnet and web-only security group. DuckDNS resolves `arshitha-tickets.duckdns.org` to `13.200.195.21`; Nginx terminates Let's Encrypt TLS and proxies to the Compose stack (two API instances, worker, PostgreSQL, Redis). GitHub Actions tests, builds, scans, pushes an immutable image to ECR, and deploys through OIDC and SSM. App banners/backups use a private S3 bucket; secrets use SSM Parameter Store. The live health endpoint is `https://arshitha-tickets.duckdns.org/health`; the last observed response was HTTP 200 with database and Redis healthy.
 
-The user authorized proceeding with recommended choices and asked that the project be committed and pushed normally using Git author `Arshu-1104 <arshitha1029@gmail.com>`. The bucket, IAM roles, SSM parameters, SNS topic, budget, ECR, web-only security group, Elastic IP, `t3.small`, regional custom-metric health alarm, and initial source push are complete. Route 53 HTTPS check and production CI deployment remain.
+The successful workflow was `53088539812`, attempt 3; it deployed `sha-6bf7792b0d462e9d422c85eef2258b88aaf8138f` (digest `sha256:e76b7191918f08b0b708706de11e56b34092d425fc27b0e5eb095d6425bc6911`). README, handoff, and production-test helpers have local edits not yet committed or pushed. Route 53 HTTPS check and the end-to-end production tests below remain outstanding.
+
+## Pending verification (explicit approval required before AWS changes)
+
+- Run a Certbot ACME renewal dry-run on the EC2 host.
+- Exercise the live admin event/banner and booking flow. The recommended test leaves a clearly named demo event and banner in place, verifies that a duplicate booking fails with HTTP 409, and cancels both bookings at the end.
+- Run a deliberate failing-image deployment while continuously polling HTTPS `/health`, then verify automatic rollback and zero failed health probes.
+- Create an S3 backup, restore it into a uniquely named separate test database, verify the restored schema, and drop only that test database. Keep the backup object for evidence unless the user asks to remove it.
+- Test actual SNS email delivery. Current alarm state and subscription confirmation are verified; no notification was deliberately sent.
 
 ### Estimate
 
@@ -124,14 +136,6 @@ The earlier canary-based estimate below is superseded and must not be used for t
 The Route 53 + standard alarm + custom metric subtotal is approximately $1.40/month if AWS classifies the EC2 public endpoint as an AWS endpoint, or $3.15/month if it is billed as non-AWS. Route 53 metrics themselves are available only in `us-east-1`; this deployment does not create an alarm outside the selected Region. Classification should be confirmed on the bill. A customer-managed KMS key for SNS encryption would add about $1/month plus request charges; the user chose an unencrypted topic. Estimate excludes taxes and credits. Full deployment monthly cost is not yet recalculated for the revised design.
 
 The `t3.small` has only 2 GiB RAM for two APIs, PostgreSQL, Redis, worker, and Nginx. Swap mitigates OOM risk but is slow; this is a constrained demo host, not a resilient production topology.
-
-## Pending
-
-- Resolve the GitHub OIDC `AssumeRoleWithWebIdentity` denial through the AWS project administrator/support; do not broaden the trust policy or add static AWS keys. Then rerun CI and confirm the immutable ECR push.
-- Resolve SSM Run Command `AccessDenied` separately; then finish deployment and public HTTPS, create the Route 53 health check, and verify a datapoint, CloudWatch alarm, and email.
-- Test SIGTERM behavior, Nginx failover, sequential API/worker rollout, migration-once behavior, automatic rollback, and a deliberate broken-image rollback demo.
-- Configure DuckDNS at the user's end, confirm the SNS email subscription, then verify the live domain and HTTPS.
-- Test backup/restore and rollout/rollback end-to-end; no live URL exists yet.
 
 ## Next local verification
 
