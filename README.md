@@ -89,12 +89,12 @@ restore the prior image tag and checks service health.
 
 Live URL: <https://arshitha-tickets.duckdns.org>
 
-The successful end-to-end GitHub Actions deployment is
-[run 53088539812, attempt 3](https://github.com/Arshu-1104/Ticket-Booking-API/actions/runs/53088539812).
+The latest successful end-to-end GitHub Actions deployment is
+[run 53144161932](https://github.com/Arshu-1104/Ticket-Booking-API/actions/runs/53144161932).
 It passed integration tests, image build, HIGH/CRITICAL Trivy scan, OIDC
 authentication, ECR push, and SSM deployment. Deployed image:
-`sha-6bf7792b0d462e9d422c85eef2258b88aaf8138f` (digest
-`sha256:e76b7191918f08b0b708706de11e56b34092d425fc27b0e5eb095d6425bc6911`).
+`sha-f87f215228905185f1780e30272098ae2cac435e` (digest
+`sha256:d4153387c60e4c844d394606bc837f842df84c9d88083f5c42690fc4424cdc4e`).
 
 Verified live health response:
 
@@ -104,8 +104,15 @@ HTTP/1.1 200 OK
 ```
 
 TLS chain validation passed using TLS 1.3 and a Let's Encrypt `YE2` certificate
-expiring at `2027-04-01T04:01:05Z`. The host has a daily 03:00 UTC renewal cron;
-a `certbot renew --dry-run` has not yet been run.
+expiring at `2027-04-01T04:01:05Z`. The host has a daily 03:00 UTC renewal cron.
+A production `certbot renew --dry-run` completed successfully on 2027-01-01
+with SSM response code 0; Certbot emitted no renewal error.
+
+The production smoke test completed successfully on 2027-01-01: admin login
+returned HTTP 200; event and one-pixel banner upload succeeded; the duplicate
+seat returned HTTP 409; cancellation and rebooking succeeded; the worker
+confirmed the rebooking; and all test bookings were cancelled. Demo event 2
+and its banner were deliberately retained.
 
 ### Deploy and rollback
 
@@ -259,14 +266,12 @@ spending cap.
 
 ## Not finished
 
-- The production API flow (admin login, event/banner upload, booking,
-  duplicate-seat rejection, cancellation, rebooking, and worker confirmation)
-  has not yet been exercised end-to-end.
-- A deliberately unhealthy image has not yet been deployed to verify automatic
-  rollback while continuously probing the public health endpoint.
-- The production S3 backup and restore into a separate database have not yet
-  been tested.
-- Certbot is scheduled daily, but its renewal dry-run has not been verified.
+- Automatic rollback after a deliberately unhealthy image and continuous
+  zero-failure HTTPS health probing have not yet been demonstrated.
+- An S3 backup and its restore into a separate test database have not yet
+  completed successfully. The first attempt exposed an AWS CLI compatibility
+  issue; the revised backup script uses `s3api put-object` with an expected
+  bucket owner, and restore validates the specific object before download.
 - The CloudWatch alarm was read-only verified as `OK`; the endpoint-health
   metric was `1.0` for each of the last ten one-minute datapoints, and the SNS
   email subscription is confirmed. Actual email delivery has not been tested.

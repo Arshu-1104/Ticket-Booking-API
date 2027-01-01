@@ -111,7 +111,15 @@ This initial inventory was read-only; the separate approved provisioning actions
 
 Single EC2 host in `ap-south-1`, using the existing default VPC/public subnet and web-only security group. DuckDNS resolves `arshitha-tickets.duckdns.org` to `13.200.195.21`; Nginx terminates Let's Encrypt TLS and proxies to the Compose stack (two API instances, worker, PostgreSQL, Redis). GitHub Actions tests, builds, scans, pushes an immutable image to ECR, and deploys through OIDC and SSM. App banners/backups use a private S3 bucket; secrets use SSM Parameter Store. The live health endpoint is `https://arshitha-tickets.duckdns.org/health`; the last observed response was HTTP 200 with database and Redis healthy.
 
-The successful workflow was `53088539812`, attempt 3; it deployed `sha-6bf7792b0d462e9d422c85eef2258b88aaf8138f` (digest `sha256:e76b7191918f08b0b708706de11e56b34092d425fc27b0e5eb095d6425bc6911`). README, handoff, and production-test helpers have local edits not yet committed or pushed. Route 53 HTTPS check and the end-to-end production tests below remain outstanding.
+The latest successful deployment workflow is `53144161932`; it deployed `sha-f87f215228905185f1780e30272098ae2cac435e` (digest `sha256:d4153387c60e4c844d394606bc837f842df84c9d88083f5c42690fc4424cdc4e`).
+
+Verified on 2027-01-01 through GitHub Actions OIDC and SSM Run Command:
+
+- Certbot renewal dry run completed successfully (response code 0).
+- Production smoke test passed: admin login, event creation, banner upload, duplicate-seat rejection (HTTP 409), cancellation, rebooking, and worker confirmation. Test bookings were cancelled; demo event 2 and its banner were retained.
+- Production backup/restore and deliberate rollback proof remain outstanding. The backup test's initial attempt failed because the installed AWS CLI rejects `--expected-bucket-owner` for `aws s3 cp`; a subsequent attempt showed `HeadBucket` returns 403 under the deliberately narrow EC2 policy. The revised script now uploads with owner-checked `s3api put-object` and validates a restore object's owner with `s3api head-object`.
+
+The latest backup fix and these handoff updates are local until pushed/deployed. Route 53 HTTPS check remains uncreated.
 
 ## Pending verification (explicit approval required before AWS changes)
 
