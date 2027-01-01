@@ -47,6 +47,8 @@ profile. GitHub Actions uses OIDC and SSM rather than stored AWS or SSH keys.
 - Redis stores the shared rate limit across both API instances.
 - `GET /health` checks PostgreSQL and Redis and is excluded from rate limiting
   so instance and uptime probes do not consume client quota.
+- Cancellation rejects malformed booking UUIDs with HTTP 400 before querying
+  PostgreSQL.
 
 See `postman/Ticket-Booking-API.postman_collection.json` for example requests.
 The admin account is seeded from `/ticket-booking/prod/ADMIN_EMAIL` and
@@ -129,6 +131,11 @@ worker returned healthy. Public HTTPS probing recorded 26 samples at 250 ms
 intervals with zero non-200 responses. The temporary rollback image was removed
 from the EC2 host and its ECR tag was deleted after verification.
 
+CloudWatch Logs was read-only checked in `ap-south-1`: log group
+`/ticket-booking/production` had 28 streams, and `GetLogEvents` returned events
+for 23 streams. The latest returned event was at `2027-01-01 14:04:25 UTC`;
+message contents were not copied into this repository.
+
 ### Deploy and rollback
 
 Normal deployments happen on pushes to `main`: GitHub Actions tests, builds,
@@ -165,8 +172,8 @@ aws ssm get-command-invocation \
 ```
 
 The command requires an operator identity allowed to send the scoped SSM
-command. A deliberate broken-image rollback drill and continuous availability
-probe have not yet been run.
+command. The rollback drill and continuous availability probe are documented
+in the production verification results above.
 
 ### Production verification helpers
 
@@ -220,8 +227,8 @@ docker compose -f compose.yaml -f compose.aws.yaml exec -T postgres \
   dropdb -U ticket "$RESTORE_DB"
 ```
 
-The production S3 backup and separate-database restore have not yet been
-executed. The S3 lifecycle policy expires backup objects after 30 days.
+The production S3 backup and separate-database restore were verified as
+documented above. The S3 lifecycle policy expires backup objects after 30 days.
 
 ## Backup, restore, rollback
 
@@ -257,7 +264,8 @@ Before a real production restore, stop writes and take a fresh backup.
   are scoped to this repository and include layer download for the rollback-test
   image build.
 - Secrets: SSM Parameter Store SecureStrings; no credentials in the repo.
-- Logs: Docker `awslogs` driver to `/ticket-booking/production`, 14-day retention.
+- Logs: Docker `awslogs` driver to `/ticket-booking/production`, 14-day retention;
+  recent stream events were confirmed in CloudWatch on 2027-01-01.
 - Billing: $50 monthly budget; email notifications at 80% actual spend and 100%
   forecast. This alerts but does not stop or cap charges.
 - Monitoring: An EC2 one-minute probe publishes
@@ -284,11 +292,22 @@ spending cap.
 ## Not finished
 
 - The CloudWatch alarm was read-only verified as `OK`; the endpoint-health
-  metric was `1.0` for each of the last ten one-minute datapoints, and the SNS
-  email subscription is confirmed. Actual email delivery has not been tested.
+  metric was `1.0` for each of the last ten one-minute datapoints. SNS email
+  delivery has been confirmed.
 - Alarm missing-data handling is `breaching`, so loss of the probe will raise an
   alarm; one datapoint was missing at the last state transition.
 - A Route 53 HTTPS health check has not been created. The current endpoint
   alarm is driven by an EC2 HTTPS probe in `ap-south-1`.
 - This is one `t3.small` host, not a highly available production topology.
 - There is intentionally no frontend.
+
+## Postman
+
+Import `postman/Ticket-Booking-API.postman_collection.json`. Set the
+`adminEmail`, `adminPassword`, `userEmail`, and `userPassword` collection
+variables locally; do not commit real credentials. Run Register user, Login
+admin, Login user, Create event, Create banner upload URL, Upload banner to S3,
+then Book seat. Test scripts save the user, event, banner upload, and booking
+IDs/tokens as collection variables. For the S3 request, select a PNG file in
+Postman before sending; it uses the presigned URL and matching `image/png`
+content type.

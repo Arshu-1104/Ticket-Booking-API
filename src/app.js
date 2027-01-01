@@ -182,6 +182,10 @@ export function createApp() {
   }));
 
   app.post('/bookings/:bookingId/cancel', requireAuth, asyncRoute(async (req, res) => {
+    const bookingId = z.string().uuid().safeParse(req.params.bookingId);
+    if (!bookingId.success) {
+      return res.status(400).json({ error: 'Invalid booking id' });
+    }
     const { rows } = await pool.query(
       `UPDATE bookings
        SET status = 'cancelled', updated_at = NOW()
@@ -189,7 +193,7 @@ export function createApp() {
          AND ($2 = 'admin' OR user_id = $3)
          AND status IN ('pending', 'confirmed')
        RETURNING id, event_id AS "eventId", seat_no AS "seatNo", status`,
-      [req.params.bookingId, req.user.role, req.user.sub]
+      [bookingId.data, req.user.role, req.user.sub]
     );
     if (!rows.length) {
       return res.status(404).json({ error: 'Active booking not found' });

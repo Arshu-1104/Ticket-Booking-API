@@ -9,8 +9,8 @@ Updated: 2027-01-01
 - Separate BullMQ confirmation worker with retries and an idempotent `pending` to `confirmed` transition.
 - Multi-stage, non-root Docker image; Compose definitions for Nginx, two API services, worker, PostgreSQL, Redis, migrations, seeding, and integration testing. Only Nginx publishes ports; Compose has no image build directives.
 - Postman collection and `.env.example`; no real secrets committed.
-- Graceful SIGTERM handling for API and worker is implemented, but not yet tested.
-- Local PostgreSQL custom-format dump/restore commands were verified in a disposable database; the schema contained `users` and `bookings`, and the temporary database/dump were removed. The S3 upload and end-to-end backup script still need deployment testing.
+- Graceful SIGTERM handlers are implemented; the integration test does not exercise process-level shutdown behavior.
+- Production S3 backup and separate-database restore were verified on 2027-01-01. The retained backup is `s3://ticket-booking-353747665578-ap-south-1-an/backups/ticket-booking-20270101T134136Z.dump`; the temporary restore database was dropped.
 
 ## Tested
 
@@ -39,7 +39,7 @@ ok 1 - only one active booking wins, and a cancelled seat can be rebooked
 # skipped 0
 ```
 
-The integration test sent 20 concurrent requests for one seat and verified exactly one booking succeeded, processed the same confirmation twice, then cancelled and successfully rebooked a different seat. The Docker test-only PostgreSQL and Redis containers and their Compose volumes were removed after the test.
+The previously recorded integration run sent 20 concurrent requests for one seat and verified exactly one booking succeeded, processed the same confirmation twice, then cancelled and successfully rebooked a different seat. The malformed cancellation UUID assertion was added afterward and has not run locally because the Docker Desktop Linux engine was unavailable; the next CI run will execute it. The Docker test-only PostgreSQL and Redis containers and their Compose volumes were removed after the earlier run.
 
 Earlier checks passed: `npm audit` reported 0 vulnerabilities, JavaScript syntax checks passed, Compose configuration parsed, and the Postman collection parsed as JSON.
 
@@ -92,7 +92,7 @@ This initial inventory was read-only; the separate approved provisioning actions
 - Created CloudWatch log group `/ticket-booking/production` with 14-day retention.
 - Created GitHub Actions OIDC provider, `TicketBookingGitHubActionsRole`, and `TicketBookingEC2Role` with `TicketBookingInstanceProfile`; Access Analyzer validated the custom policies with no errors. GitHub trust validation returned one informational audience-claim suggestion; it uses exact `StringEquals` conditions for the `aud` and `main` branch subject.
 - Created five SSM SecureString parameters under `/ticket-booking/prod/` for JWT, database, admin, and ACME settings; secret values were not printed or added to files.
-- Created SNS topic `ticket-booking-alerts`; the topic is unencrypted per the user's choice. Read-only verification shows one confirmed email subscription; notification delivery has not been tested.
+- Created SNS topic `ticket-booking-alerts`; the topic is unencrypted per the user's choice. SNS email delivery was confirmed by the user.
 - Created CloudWatch alarm `ticket-booking-endpoint-unhealthy` in `ap-south-1` with a restricted SNS publish policy. Because AWS publishes Route 53 health-check metrics only in `us-east-1` (not permitted for this project's regional resources), an EC2 one-minute public HTTPS probe publishes the equivalent application-health metric in `ap-south-1`. This alarm is not directly wired to Route 53's metric.
 - Created the health metric publisher and a policy restricted to `cloudwatch:PutMetricData` for the `TicketBooking/Health` namespace. Read-only verification showed the alarm `OK`; the last ten one-minute health datapoints were `1.0`. Missing data is treated as breaching, and the alarm reason mentions one missing datapoint at the last state transition.
 - Created a $50/month AWS Budget with email alerts at 80% actual spend and 100% forecasted spend. Budget alerts can lag and do not cap or stop spending.
@@ -101,11 +101,11 @@ This initial inventory was read-only; the separate approved provisioning actions
 - Two earlier SSM diagnostic invocations had `AccessDenied`, response code `-1`, and empty stdout/stderr. The production deployment SSM command later succeeded with response code `0`.
 - Published ECR image tag `sha-6bf7792b0d462e9d422c85eef2258b88aaf8138f` with digest `sha256:e76b7191918f08b0b708706de11e56b34092d425fc27b0e5eb095d6425bc6911`.
 - The user updated DuckDNS. DNS resolves `arshitha-tickets.duckdns.org` to `13.200.195.21`; a live HTTPS `/health` request returned HTTP 200 with database and Redis both `ok`.
-- TLS chain validation passed using TLS 1.3 and a Let's Encrypt `YE2` certificate expiring at `2027-04-01T04:01:05Z`. Daily renewal is scheduled for 03:00 UTC; a Certbot dry-run remains pending.
-- Route 53 HTTPS health check has not been created. The alarm state and SNS subscription were independently confirmed read-only. Actual notification delivery remains untested.
+- TLS chain validation passed using TLS 1.3 and a Let's Encrypt `YE2` certificate expiring at `2027-04-01T04:01:05Z`. Daily renewal is scheduled for 03:00 UTC; the Certbot renewal dry run passed on 2027-01-01.
+- Route 53 HTTPS health check has not been created. The alarm state was independently confirmed read-only; SNS email delivery was confirmed by the user.
 - User-selected S3 backup bucket name: `ticket-booking-353747665578-ap-south-1-an`.
 - User explicitly selected no S3 access logging. The bucket will still have versioning, default SSE-S3 encryption, blocked public access, and a TLS-only bucket policy; the absence of access logs is an acknowledged tradeoff.
-- User selected an unencrypted SNS topic for status-only alarm email; read-only verification shows one confirmed email subscription, but notification delivery has not been tested. The email address is intentionally not copied into this handoff.
+- User selected an unencrypted SNS topic for status-only alarm email; SNS email delivery was confirmed by the user. The email address is intentionally not copied into this handoff.
 
 ## Current deployment
 
@@ -120,16 +120,14 @@ Verified on 2027-01-01 through GitHub Actions OIDC and SSM Run Command:
 - Production backup/restore passed: S3 object `s3://ticket-booking-353747665578-ap-south-1-an/backups/ticket-booking-20270101T134136Z.dump` restored into a separate test database with four public tables; the temporary database was dropped and the backup retained.
 - Deliberate rollback workflow `53147362223` passed: intentionally unhealthy API1 hit the health gate, then the prior image was restored and api1/api2/worker returned healthy. Public HTTPS probes recorded 26 samples at 250 ms intervals with zero non-200 responses. The temporary ECR tag was deleted and verified absent.
 - To allow the rollback workflow to build from the existing ECR image, added only `ecr:GetDownloadUrlForLayer` to the repository-scoped GitHub deploy-role ECR statement. IAM Access Analyzer validation returned zero findings before and after the approved update.
+- CloudWatch Logs was read-only verified in `ap-south-1`: `/ticket-booking/production` had 28 streams, with events returned from 23 streams. The latest returned event was at `2027-01-01 14:04:25 UTC`; log contents were not copied into this handoff.
 
-The verification results update is local until pushed. Route 53 HTTPS check remains uncreated.
+The verification results are recorded in the pushed repository history. Route 53 HTTPS check remains uncreated.
 
-## Pending verification (explicit approval required before AWS changes)
+## Remaining verification and limitations
 
-- Run a Certbot ACME renewal dry-run on the EC2 host.
-- Exercise the live admin event/banner and booking flow. The recommended test leaves a clearly named demo event and banner in place, verifies that a duplicate booking fails with HTTP 409, and cancels both bookings at the end.
-- Run a deliberate failing-image deployment while continuously polling HTTPS `/health`, then verify automatic rollback and zero failed health probes.
-- Create an S3 backup, restore it into a uniquely named separate test database, verify the restored schema, and drop only that test database. Keep the backup object for evidence unless the user asks to remove it.
-- Test actual SNS email delivery. Current alarm state and subscription confirmation are verified; no notification was deliberately sent.
+- Route 53 HTTPS health check remains uncreated; the current endpoint alarm uses the EC2 HTTPS probe in `ap-south-1`.
+- Graceful SIGTERM behavior is implemented but not covered by the current integration test.
 
 ### Estimate
 
@@ -155,4 +153,6 @@ With `.env` configured using disposable local values:
 docker compose --profile test run --rm integration-test
 ```
 
-The previously run command and result are the evidence above; repeat only if code changes affect the tested paths.
+The malformed cancellation UUID assertion is in the DB-backed integration test.
+The local run was skipped because PostgreSQL/Redis were unavailable and Docker
+Desktop's Linux engine was not running.

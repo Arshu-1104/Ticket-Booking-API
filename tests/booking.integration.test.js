@@ -118,6 +118,13 @@ test('only one active booking wins, and a cancelled seat can be rebooked', {
   assert.equal(userLogin.status, 200);
   const { token: userToken } = await userLogin.json();
 
+  const invalidCancelId = await request('/bookings/not-a-uuid/cancel', {
+    method: 'POST',
+    headers: { authorization: `Bearer ${userToken}` }
+  });
+  assert.equal(invalidCancelId.status, 400);
+  assert.deepEqual(await invalidCancelId.json(), { error: 'Invalid booking id' });
+
   const attempts = await Promise.all(Array.from({ length: 20 }, () => request('/bookings', {
     method: 'POST',
     headers: {
