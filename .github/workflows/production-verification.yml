@@ -1,0 +1,70 @@
+name: Production verification
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ticket-booking-production
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Configure AWS credentials with GitHub OIDC
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ap-south-1
+
+      - name: Run production verification through Systems Manager
+        env:
+          INSTANCE_ID: ${{ vars.EC2_INSTANCE_ID }}
+        run: |
+          set -euo pipefail
+
+          run_ssm() {
+            local label="$1"
+            local command="$2"
+            local parameters command_id wait_exit invocation invocation_status
+
+            echo "Starting: ${label}"
+            parameters="$(jq -cn --arg command "$command" '{commands:[$command]}')"
+            command_id="$(aws ssm send-command \
+              --region ap-south-1 \
+              --document-name AWS-RunShellScript \
+              --instance-ids "$INSTANCE_ID" \
+              --parameters "$parameters" \
+              --max-concurrency 1 \
+              --max-errors 0 \
+              --query Command.CommandId \
+              --output text)"
+            wait_exit=0
+            aws ssm wait command-executed \
+              --region ap-south-1 \
+              --command-id "$command_id" \
+              --instance-id "$INSTANCE_ID" || wait_exit=$?
+            invocation="$(aws ssm get-command-invocation \
+              --region ap-south-1 \
+              --command-id "$command_id" \
+              --instance-id "$INSTANCE_ID" \
+              --query '{Status:Status,StatusDetails:StatusDetails,ResponseCode:ResponseCode,Output:StandardOutputContent,Error:StandardErrorContent}' \
+              --output json)"
+            printf '%s\n' "$invocation"
+            invocation_status="$(jq -r '.Status' <<<"$invocation")"
+            if [[ "$wait_exit" -ne 0 || "$invocation_status" != "Success" ]]; then
+              echo "SSM verification failed: ${label} (waiter exit: ${wait_exit}, status: ${invocation_status})" >&2
+              return 1
+            fi
+          }
+
+          run_ssm "Certbot renewal dry run" "cd /opt/ticket-booking && docker compose -f compose.yaml -f compose.aws.yaml --profile ops run --rm certbot renew --dry-run --webroot --webroot-path /var/www/certbot --quiet"
+          run_ssm "Live API booking smoke test" "cd /opt/ticket-booking && python3 scripts/production-smoke-test.py"
+          run_ssm "S3 backup and separate-database restore test" "cd /opt/ticket-booking && bash scripts/backup-restore-smoke-test.sh"
