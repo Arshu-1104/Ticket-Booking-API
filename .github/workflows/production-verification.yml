@@ -33,7 +33,7 @@ jobs:
           run_ssm() {
             local label="$1"
             local command="$2"
-            local parameters command_id wait_exit invocation invocation_status
+            local parameters command_id command_status attempt invocation invocation_status
 
             echo "Starting: ${label}"
             parameters="$(jq -cn --arg command "$command" '{commands:[$command]}')"
@@ -46,11 +46,21 @@ jobs:
               --max-errors 0 \
               --query Command.CommandId \
               --output text)"
-            wait_exit=0
-            aws ssm wait command-executed \
-              --region ap-south-1 \
-              --command-id "$command_id" \
-              --instance-id "$INSTANCE_ID" || wait_exit=$?
+            command_status="Pending"
+            for attempt in $(seq 1 90); do
+              command_status="$(aws ssm list-command-invocations \
+                --region ap-south-1 \
+                --command-id "$command_id" \
+                --details \
+                --query 'CommandInvocations[0].Status' \
+                --output text)"
+              case "$command_status" in
+                Success|Cancelled|TimedOut|Failed|DeliveryTimedOut|ExecutionTimedOut|Undeliverable|Terminated|AccessDenied|InvalidPlatform)
+                  break
+                  ;;
+              esac
+              sleep 10
+            done
             invocation="$(aws ssm get-command-invocation \
               --region ap-south-1 \
               --command-id "$command_id" \
@@ -59,8 +69,8 @@ jobs:
               --output json)"
             printf '%s\n' "$invocation"
             invocation_status="$(jq -r '.Status' <<<"$invocation")"
-            if [[ "$wait_exit" -ne 0 || "$invocation_status" != "Success" ]]; then
-              echo "SSM verification failed: ${label} (waiter exit: ${wait_exit}, status: ${invocation_status})" >&2
+            if [[ "$invocation_status" != "Success" ]]; then
+              echo "SSM verification failed: ${label} (status: ${invocation_status})" >&2
               return 1
             fi
           }
