@@ -21,6 +21,12 @@ timestamp="$(date -u +%Y%m%dT%H%M%SZ)"
 backup_file="$(mktemp)"
 trap 'rm -f "$backup_file"' EXIT
 
+aws s3api head-bucket \
+  --bucket "$S3_BUCKET" \
+  --region "$AWS_REGION" \
+  --expected-bucket-owner "$expected_bucket_owner" \
+  --no-cli-pager
+
 "${compose[@]}" exec -T postgres pg_dump \
   --format=custom \
   --username="$POSTGRES_USER" \
@@ -28,7 +34,6 @@ trap 'rm -f "$backup_file"' EXIT
 
 aws s3 cp "$backup_file" "s3://${S3_BUCKET}/backups/ticket-booking-${timestamp}.dump" \
   --region "$AWS_REGION" \
-  --expected-bucket-owner "$expected_bucket_owner" \
   --only-show-errors
 
 printf 'Backup uploaded: s3://%s/backups/ticket-booking-%s.dump\n' "$S3_BUCKET" "$timestamp"

@@ -26,9 +26,21 @@ backup_file="$(mktemp)"
 trap 'rm -f "$backup_file"' EXIT
 
 if [[ "$backup_source" == s3://* ]]; then
-  aws s3 cp "$backup_source" "$backup_file" \
+  s3_path="${backup_source#s3://}"
+  bucket_name="${s3_path%%/*}"
+  object_key="${s3_path#*/}"
+  if [[ "$bucket_name" == "$s3_path" || -z "$object_key" ]]; then
+    echo "S3 backup source must include a bucket and object key" >&2
+    exit 2
+  fi
+  aws s3api head-object \
+    --bucket "$bucket_name" \
+    --key "$object_key" \
     --region "$AWS_REGION" \
     --expected-bucket-owner "$expected_bucket_owner" \
+    --no-cli-pager >/dev/null
+  aws s3 cp "$backup_source" "$backup_file" \
+    --region "$AWS_REGION" \
     --only-show-errors
 else
   cp -- "$backup_source" "$backup_file"

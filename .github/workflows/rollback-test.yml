@@ -133,13 +133,21 @@ jobs:
 
           command_status="Pending"
           for attempt in $(seq 1 90); do
-            command_status="$(aws ssm list-command-invocations \
+            if command_status="$(aws ssm get-command-invocation \
               --region ap-south-1 \
               --command-id "$command_id" \
-              --details \
-              --query 'CommandInvocations[0].Status' --output text)"
+              --instance-id "$INSTANCE_ID" \
+              --query Status \
+              --output text 2>&1)"; then
+              :
+            elif [[ "$command_status" == *"InvocationDoesNotExist"* ]]; then
+              command_status="Pending"
+            else
+              printf '%s\n' "$command_status" >&2
+              exit 1
+            fi
             case "$command_status" in
-              Success|Cancelled|TimedOut|Failed|DeliveryTimedOut|ExecutionTimedOut|Undeliverable|Terminated)
+              Success|Cancelled|TimedOut|Failed|DeliveryTimedOut|ExecutionTimedOut|Undeliverable|Terminated|AccessDenied|InvalidPlatform)
                 command_terminal=true
                 break
                 ;;
@@ -155,7 +163,7 @@ jobs:
             --region ap-south-1 \
             --command-id "$command_id" \
             --instance-id "$INSTANCE_ID" \
-            --query '{Status:Status,Output:StandardOutputContent,Error:StandardErrorContent}' \
+            --query '{Status:Status,StatusDetails:StatusDetails,ResponseCode:ResponseCode,Output:StandardOutputContent,Error:StandardErrorContent}' \
             --output json)"
           printf '%s\n' "$invocation" | jq .
 
