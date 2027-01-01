@@ -39,7 +39,7 @@ ok 1 - only one active booking wins, and a cancelled seat can be rebooked
 # skipped 0
 ```
 
-The previously recorded integration run sent 20 concurrent requests for one seat and verified exactly one booking succeeded, processed the same confirmation twice, then cancelled and successfully rebooked a different seat. The malformed cancellation UUID assertion was added afterward and has not run locally because the Docker Desktop Linux engine was unavailable; the next CI run will execute it. The Docker test-only PostgreSQL and Redis containers and their Compose volumes were removed after the earlier run.
+The previously recorded integration run sent 20 concurrent requests for one seat and verified exactly one booking succeeded, processed the same confirmation twice, then cancelled and successfully rebooked a different seat. The malformed cancellation UUID assertion was added afterward; GitHub Actions run `53149555074` passed the updated Docker-backed test (1 passed, 0 failed, 0 skipped). The local Docker Desktop Linux engine was unavailable.
 
 Earlier checks passed: `npm audit` reported 0 vulnerabilities, JavaScript syntax checks passed, Compose configuration parsed, and the Postman collection parsed as JSON.
 
@@ -111,7 +111,7 @@ This initial inventory was read-only; the separate approved provisioning actions
 
 Single EC2 host in `ap-south-1`, using the existing default VPC/public subnet and web-only security group. DuckDNS resolves `arshitha-tickets.duckdns.org` to `13.200.195.21`; Nginx terminates Let's Encrypt TLS and proxies to the Compose stack (two API instances, worker, PostgreSQL, Redis). GitHub Actions tests, builds, scans, pushes an immutable image to ECR, and deploys through OIDC and SSM. App banners/backups use a private S3 bucket; secrets use SSM Parameter Store. The live health endpoint is `https://arshitha-tickets.duckdns.org/health`; the last observed response was HTTP 200 with database and Redis healthy.
 
-The latest successful deployment workflow is `53145414616`; it deployed `sha-ee43638e188049f5b8f5b99e71d2c3a516107dd7` (digest `sha256:776745b8805af36f217d2a5b5bb206e107050f684d6b13d6fffcf4f85030da8b`).
+The latest successful deployment workflow is `53149555074`; it deployed `sha-6b1c4b0ab2963d55f4b353672219f1e07eee76e4` (digest `sha256:0cc3e05271722828ed5524abcf7d6154293d5df3662dae7d08bf6a129b82ea4f`). The test, build, HIGH/CRITICAL Trivy scan, OIDC authentication, ECR publish, and SSM deployment all succeeded; SSM returned response code 0.
 
 Verified on 2027-01-01 through GitHub Actions OIDC and SSM Run Command:
 
@@ -120,7 +120,8 @@ Verified on 2027-01-01 through GitHub Actions OIDC and SSM Run Command:
 - Production backup/restore passed: S3 object `s3://ticket-booking-353747665578-ap-south-1-an/backups/ticket-booking-20270101T134136Z.dump` restored into a separate test database with four public tables; the temporary database was dropped and the backup retained.
 - Deliberate rollback workflow `53147362223` passed: intentionally unhealthy API1 hit the health gate, then the prior image was restored and api1/api2/worker returned healthy. Public HTTPS probes recorded 26 samples at 250 ms intervals with zero non-200 responses. The temporary ECR tag was deleted and verified absent.
 - To allow the rollback workflow to build from the existing ECR image, added only `ecr:GetDownloadUrlForLayer` to the repository-scoped GitHub deploy-role ECR statement. IAM Access Analyzer validation returned zero findings before and after the approved update.
-- CloudWatch Logs was read-only verified in `ap-south-1`: `/ticket-booking/production` had 28 streams, with events returned from 23 streams. The latest returned event was at `2027-01-01 14:04:25 UTC`; log contents were not copied into this handoff.
+- After deployment, `/health` returned HTTP 200 with database and Redis both `ok`.
+- CloudWatch Logs was read-only verified in `ap-south-1`: `/ticket-booking/production` had 32 streams, with events returned from 25 streams. The latest returned event was at `2027-01-01 14:11:11 UTC`; log contents were not copied into this handoff.
 
 The verification results are recorded in the pushed repository history. Route 53 HTTPS check remains uncreated.
 

@@ -92,11 +92,13 @@ restore the prior image tag and checks service health.
 Live URL: <https://arshitha-tickets.duckdns.org>
 
 The latest successful end-to-end GitHub Actions deployment is
-[run 53145414616](https://github.com/Arshu-1104/Ticket-Booking-API/actions/runs/53145414616).
+[run 53149555074](https://github.com/Arshu-1104/Ticket-Booking-API/actions/runs/53149555074).
 It passed integration tests, image build, HIGH/CRITICAL Trivy scan, OIDC
 authentication, ECR push, and SSM deployment. Deployed image:
-`sha-ee43638e188049f5b8f5b99e71d2c3a516107dd7` (digest
-`sha256:776745b8805af36f217d2a5b5bb206e107050f684d6b13d6fffcf4f85030da8b`).
+`sha-6b1c4b0ab2963d55f4b353672219f1e07eee76e4` (digest
+`sha256:0cc3e05271722828ed5524abcf7d6154293d5df3662dae7d08bf6a129b82ea4f`).
+The CI integration test, including malformed cancellation UUID rejection,
+reported 1 passed, 0 failed, and 0 skipped.
 
 Verified live health response:
 
@@ -132,8 +134,8 @@ intervals with zero non-200 responses. The temporary rollback image was removed
 from the EC2 host and its ECR tag was deleted after verification.
 
 CloudWatch Logs was read-only checked in `ap-south-1`: log group
-`/ticket-booking/production` had 28 streams, and `GetLogEvents` returned events
-for 23 streams. The latest returned event was at `2027-01-01 14:04:25 UTC`;
+`/ticket-booking/production` had 32 streams, and `GetLogEvents` returned events
+for 25 streams. The latest returned event was at `2027-01-01 14:11:11 UTC`;
 message contents were not copied into this repository.
 
 ### Deploy and rollback
