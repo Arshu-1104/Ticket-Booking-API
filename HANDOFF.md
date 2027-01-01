@@ -64,7 +64,9 @@ This initial inventory was read-only; the separate approved provisioning actions
 - Initialized the local `main` branch and configured the requested commit author.
 - No local `.env` file was found. `.gitignore` excludes `.env`; `.env.example` contains placeholders only.
 - Pushed commit `12e4f44dfa8cfec68b5d1a130c093484e45ad673` normally to `main` as `Arshu-1104 <arshitha1029@gmail.com>`; no force-push. Staging excluded `.env`, MCP/VS Code config, `node_modules`, and local Toolkit instructions; credential-pattern scan found no matches.
-- GitHub variables `AWS_ROLE_ARN` and `EC2_INSTANCE_ID` are set. The initial workflow run `53087498756` failed before tests because the Trivy action tag could not be resolved. Changed the workflow to published tag `v0.36.0`; a follow-up run must verify tests, scan, publish, and deployment.
+- GitHub variables `AWS_ROLE_ARN` and `EC2_INSTANCE_ID` are set. The initial workflow run `53087498756` failed before tests because the Trivy action tag could not be resolved. Changed the workflow to published tag `v0.36.0`. Follow-up run `53087722418` resolved the action but failed before tests: Docker could not mount the `node_modules` volume under the read-only `/workspace` bind (`read-only file system`). No tests, image build, scan, publish, or deployment ran in that workflow.
+- Fixed the integration-test service to copy only package manifests, `src`, and `tests` to writable `/tmp` before installing dependencies; source remains mounted read-only and no nested volume is needed. Local Docker verification after the fix passed: 1 test, 0 failures, 0 skipped; `npm ci` reported 0 vulnerabilities. Test containers and volumes were removed. CI still needs a rerun.
+- `.gitignore` excludes `.env` and `.env.*` while explicitly allowing `.env.example`.
 
 ## AWS target preflight (read-only)
 
@@ -123,7 +125,7 @@ The `t3.small` has only 2 GiB RAM for two APIs, PostgreSQL, Redis, worker, and N
 
 ## Pending
 
-- Verify the follow-up GitHub Actions run after the Trivy tag fix; build the image in GitHub Actions only and deploy by pulling from ECR, never building on EC2.
+- Push the Docker integration-test mount fix and verify the new GitHub Actions run; build the image in GitHub Actions only and deploy by pulling from ECR, never building on EC2.
 - Resolve SSM Run Command `AccessDenied`, finish deployment and public HTTPS; create Route 53 health check; get a datapoint and verify the CloudWatch alarm and email.
 - Test SIGTERM behavior, Nginx failover, sequential API/worker rollout, migration-once behavior, automatic rollback, and a deliberate broken-image rollback demo.
 - Configure DuckDNS at the user's end, confirm the SNS email subscription, then verify the live domain and HTTPS.

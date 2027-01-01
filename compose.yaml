@@ -138,14 +138,13 @@ services:
     image: node:22-alpine
     profiles: ["test"]
     working_dir: /workspace
-    command: ["sh", "-c", "npm ci && npm test"]
+    command: ["sh", "-c", "mkdir -p /tmp/ticket-booking-test && cp /workspace/package.json /workspace/package-lock.json /tmp/ticket-booking-test/ && cp -R /workspace/src /workspace/tests /tmp/ticket-booking-test/ && cd /tmp/ticket-booking-test && npm ci && npm test"]
     environment:
       <<: *app-environment
       ADMIN_EMAIL: ${ADMIN_EMAIL:?Set ADMIN_EMAIL in .env}
       ADMIN_PASSWORD: ${ADMIN_PASSWORD:?Set ADMIN_PASSWORD in .env}
     volumes:
       - .:/workspace:ro
-      - test_node_modules:/workspace/node_modules
     depends_on:
       postgres:
         condition: service_healthy
@@ -159,7 +158,6 @@ volumes:
   redis_data:
   certbot_etc:
   certbot_webroot:
-  test_node_modules:
 
 networks:
   ticket-net:
