@@ -89,7 +89,7 @@ jobs:
           REGISTRY: ${{ steps.login-ecr.outputs.registry }}
         run: |
           set -euo pipefail
-          command="if [ -d /opt/ticket-booking/.git ]; then git -C /opt/ticket-booking pull --ff-only origin main; else git clone https://github.com/${GITHUB_REPOSITORY}.git /opt/ticket-booking; fi && bash /opt/ticket-booking/ops/deploy.sh '${REGISTRY}/ticket-booking-api:sha-${GITHUB_SHA}'"
+          command="if [ -d /opt/ticket-booking/.git ]; then git -c safe.directory=/opt/ticket-booking -C /opt/ticket-booking pull --ff-only origin main; else git clone https://github.com/${GITHUB_REPOSITORY}.git /opt/ticket-booking; fi && bash /opt/ticket-booking/ops/deploy.sh '${REGISTRY}/ticket-booking-api:sha-${GITHUB_SHA}'"
           parameters="$(jq -cn --arg command "$command" '{commands:[$command]}')"
           command_id="$(aws ssm send-command \
             --document-name AWS-RunShellScript \
@@ -97,9 +97,16 @@ jobs:
             --parameters "$parameters" \
             --query Command.CommandId \
             --output text)"
-          aws ssm wait command-executed --command-id "$command_id" --instance-id "$INSTANCE_ID"
-          aws ssm get-command-invocation \
+          wait_exit=0
+          aws ssm wait command-executed --command-id "$command_id" --instance-id "$INSTANCE_ID" || wait_exit=$?
+          invocation="$(aws ssm get-command-invocation \
             --command-id "$command_id" \
             --instance-id "$INSTANCE_ID" \
-            --query '{Status:Status,Output:StandardOutputContent,Error:StandardErrorContent}' \
-            --output json
+            --query '{Status:Status,StatusDetails:StatusDetails,ResponseCode:ResponseCode,Output:StandardOutputContent,Error:StandardErrorContent}' \
+            --output json)"
+          printf '%s\n' "$invocation"
+          invocation_status="$(jq -r '.Status' <<<"$invocation")"
+          if [[ "$wait_exit" -ne 0 || "$invocation_status" != "Success" ]]; then
+            echo "SSM Run Command failed (waiter exit: $wait_exit, invocation status: $invocation_status)" >&2
+            exit 1
+          fi
