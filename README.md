@@ -90,11 +90,11 @@ restore the prior image tag and checks service health.
 Live URL: <https://arshitha-tickets.duckdns.org>
 
 The latest successful end-to-end GitHub Actions deployment is
-[run 53144161932](https://github.com/Arshu-1104/Ticket-Booking-API/actions/runs/53144161932).
+[run 53145414616](https://github.com/Arshu-1104/Ticket-Booking-API/actions/runs/53145414616).
 It passed integration tests, image build, HIGH/CRITICAL Trivy scan, OIDC
 authentication, ECR push, and SSM deployment. Deployed image:
-`sha-f87f215228905185f1780e30272098ae2cac435e` (digest
-`sha256:d4153387c60e4c844d394606bc837f842df84c9d88083f5c42690fc4424cdc4e`).
+`sha-ee43638e188049f5b8f5b99e71d2c3a516107dd7` (digest
+`sha256:776745b8805af36f217d2a5b5bb206e107050f684d6b13d6fffcf4f85030da8b`).
 
 Verified live health response:
 
@@ -108,11 +108,26 @@ expiring at `2027-04-01T04:01:05Z`. The host has a daily 03:00 UTC renewal cron.
 A production `certbot renew --dry-run` completed successfully on 2027-01-01
 with SSM response code 0; Certbot emitted no renewal error.
 
-The production smoke test completed successfully on 2027-01-01: admin login
+The production smoke test completed successfully on 2027-01-01 (workflow
+[run 53145820412](https://github.com/Arshu-1104/Ticket-Booking-API/actions/runs/53145820412)):
+admin login
 returned HTTP 200; event and one-pixel banner upload succeeded; the duplicate
 seat returned HTTP 409; cancellation and rebooking succeeded; the worker
-confirmed the rebooking; and all test bookings were cancelled. Demo event 2
-and its banner were deliberately retained.
+confirmed the rebooking; and all test bookings were cancelled. Verification
+demo events and their banners were deliberately retained.
+
+The same workflow successfully ran the Certbot renewal dry run and restored the
+production S3 backup into a separate test database. It verified 4 public
+tables, dropped the temporary database, and retained backup
+`s3://ticket-booking-353747665578-ap-south-1-an/backups/ticket-booking-20270101T134136Z.dump`.
+
+The deliberate rollback workflow
+[run 53147362223](https://github.com/Arshu-1104/Ticket-Booking-API/actions/runs/53147362223)
+deployed an intentionally unhealthy image, observed the API1 health gate fail,
+and verified automatic restoration of the previous image. API1, API2, and the
+worker returned healthy. Public HTTPS probing recorded 26 samples at 250 ms
+intervals with zero non-200 responses. The temporary rollback image was removed
+from the EC2 host and its ECR tag was deleted after verification.
 
 ### Deploy and rollback
 
@@ -238,7 +253,9 @@ Before a real production restore, stop writes and take a fresh backup.
 - EC2: one `t3.small`, 20 GB encrypted gp3, 2 GB swap, IMDSv2 required with hop
   limit 2.
 - IAM: scoped EC2 instance profile, SSM managed-node permissions, and a GitHub
-  OIDC role restricted to this repository's `main` branch.
+  OIDC role restricted to this repository's `main` branch. Its ECR permissions
+  are scoped to this repository and include layer download for the rollback-test
+  image build.
 - Secrets: SSM Parameter Store SecureStrings; no credentials in the repo.
 - Logs: Docker `awslogs` driver to `/ticket-booking/production`, 14-day retention.
 - Billing: $50 monthly budget; email notifications at 80% actual spend and 100%
@@ -266,12 +283,6 @@ spending cap.
 
 ## Not finished
 
-- Automatic rollback after a deliberately unhealthy image and continuous
-  zero-failure HTTPS health probing have not yet been demonstrated.
-- An S3 backup and its restore into a separate test database have not yet
-  completed successfully. The first attempt exposed an AWS CLI compatibility
-  issue; the revised backup script uses `s3api put-object` with an expected
-  bucket owner, and restore validates the specific object before download.
 - The CloudWatch alarm was read-only verified as `OK`; the endpoint-health
   metric was `1.0` for each of the last ten one-minute datapoints, and the SNS
   email subscription is confirmed. Actual email delivery has not been tested.

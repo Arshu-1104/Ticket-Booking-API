@@ -111,15 +111,17 @@ This initial inventory was read-only; the separate approved provisioning actions
 
 Single EC2 host in `ap-south-1`, using the existing default VPC/public subnet and web-only security group. DuckDNS resolves `arshitha-tickets.duckdns.org` to `13.200.195.21`; Nginx terminates Let's Encrypt TLS and proxies to the Compose stack (two API instances, worker, PostgreSQL, Redis). GitHub Actions tests, builds, scans, pushes an immutable image to ECR, and deploys through OIDC and SSM. App banners/backups use a private S3 bucket; secrets use SSM Parameter Store. The live health endpoint is `https://arshitha-tickets.duckdns.org/health`; the last observed response was HTTP 200 with database and Redis healthy.
 
-The latest successful deployment workflow is `53144161932`; it deployed `sha-f87f215228905185f1780e30272098ae2cac435e` (digest `sha256:d4153387c60e4c844d394606bc837f842df84c9d88083f5c42690fc4424cdc4e`).
+The latest successful deployment workflow is `53145414616`; it deployed `sha-ee43638e188049f5b8f5b99e71d2c3a516107dd7` (digest `sha256:776745b8805af36f217d2a5b5bb206e107050f684d6b13d6fffcf4f85030da8b`).
 
 Verified on 2027-01-01 through GitHub Actions OIDC and SSM Run Command:
 
 - Certbot renewal dry run completed successfully (response code 0).
-- Production smoke test passed: admin login, event creation, banner upload, duplicate-seat rejection (HTTP 409), cancellation, rebooking, and worker confirmation. Test bookings were cancelled; demo event 2 and its banner were retained.
-- Production backup/restore and deliberate rollback proof remain outstanding. The backup test's initial attempt failed because the installed AWS CLI rejects `--expected-bucket-owner` for `aws s3 cp`; a subsequent attempt showed `HeadBucket` returns 403 under the deliberately narrow EC2 policy. The revised script now uploads with owner-checked `s3api put-object` and validates a restore object's owner with `s3api head-object`.
+- Production smoke test passed: admin login, event creation, banner upload, duplicate-seat rejection (HTTP 409), cancellation, rebooking, and worker confirmation. Test bookings were cancelled; demo events and banners were retained.
+- Production backup/restore passed: S3 object `s3://ticket-booking-353747665578-ap-south-1-an/backups/ticket-booking-20270101T134136Z.dump` restored into a separate test database with four public tables; the temporary database was dropped and the backup retained.
+- Deliberate rollback workflow `53147362223` passed: intentionally unhealthy API1 hit the health gate, then the prior image was restored and api1/api2/worker returned healthy. Public HTTPS probes recorded 26 samples at 250 ms intervals with zero non-200 responses. The temporary ECR tag was deleted and verified absent.
+- To allow the rollback workflow to build from the existing ECR image, added only `ecr:GetDownloadUrlForLayer` to the repository-scoped GitHub deploy-role ECR statement. IAM Access Analyzer validation returned zero findings before and after the approved update.
 
-The latest backup fix and these handoff updates are local until pushed/deployed. Route 53 HTTPS check remains uncreated.
+The verification results update is local until pushed. Route 53 HTTPS check remains uncreated.
 
 ## Pending verification (explicit approval required before AWS changes)
 
